@@ -1,0 +1,12 @@
+node_modules/
+generated/
+.env
+*.log
+
+# Prisma local dev DB (if you pick sqlite for the datasource)
+prisma/dev.db
+prisma/dev.db-journal
+
+# Uploaded files live outside source control (see storageProvider.js / UPLOAD_ROOT)
+uploads/*
+!uploads/.gitkeep

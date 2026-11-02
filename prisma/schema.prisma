@@ -1,0 +1,154 @@
+// ============================================================================
+//  Prisma schema — SKELETON (RBAC + Auth core + one example master-data model)
+//  Add your own domain models below the marked section. Keep the conventions.
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  // {{DbProvider}} — chosen at project init. Shipped default: sqlserver.
+  // Switch to postgresql / mysql / sqlite here AND in .env DATABASE_URL (see GUIDE.md).
+  // NOTE: the filtered-unique-index migrations below are SQL-Server-specific DDL —
+  // if you switch provider, re-express them for your engine (see GUIDE "Soft delete + unique").
+  provider = "sqlserver"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+//  RBAC + Auth core — reuse as-is. Permissions are seeded (prisma/seed.js) and
+//  embedded in the JWT; middlewares/requirePermission.js checks them per-route.
+// ============================================================================
+
+model Role {
+  id          Int              @id @default(autoincrement())
+  // At the real DB this @unique is replaced by a FILTERED unique index (WHERE status='use')
+  // via a raw migration so you can reuse a name after soft-deleting a role. Do NOT run
+  // `prisma db push` or a new migration touching this field without checking the live DDL
+  // first, or it reverts to a plain unique constraint. See GUIDE "Soft delete + unique".
+  name        String           @unique
+  status      String           @default("use") // use, delete  (soft delete — never hard delete)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  permissions RolePermission[]
+  users       UserRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          Int              @id @default(autoincrement())
+  code        String           @unique // e.g. "example.manage", "user.manage"
+  description String
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  roles       RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       Int
+  permissionId Int
+  role         Role       @relation(fields: [roleId], references: [id])
+  permission   Permission @relation(fields: [permissionId], references: [id])
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model User {
+  id             Int             @id @default(autoincrement())
+  name           String
+  status         String          @default("use") // use, delete
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  authCredential AuthCredential?
+  roles          UserRole[]
+  refreshTokens  RefreshToken[]
+
+  @@map("users")
+}
+
+model UserRole {
+  userId Int
+  roleId Int
+  user   User @relation(fields: [userId], references: [id])
+  role   Role @relation(fields: [roleId], references: [id])
+
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+model AuthCredential {
+  id                 Int      @id @default(autoincrement())
+  userId             Int      @unique
+  username           String   @unique
+  passwordHash       String
+  mustChangePassword Boolean  @default(true) // force change on first login
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  user               User     @relation(fields: [userId], references: [id])
+
+  @@map("auth_credentials")
+}
+
+// Refresh tokens are stored HASHED (sha256) — never the raw token. Rotated on every
+// /api/auth/refresh (old row deleted, new row created). See utils/tokenUtils.js.
+model RefreshToken {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+// ============================================================================
+//  EXAMPLE domain model — copy this shape for your own master data, then delete.
+//  Conventions: soft delete via `status`, no Prisma enums (String + comment),
+//  `@updatedAt` for optimistic checks. `code` gets a filtered unique index in a
+//  raw migration (see GUIDE) so codes are reusable after soft delete.
+// ============================================================================
+
+model Example {
+  id        Int      @id @default(autoincrement())
+  code      String   @unique // filtered unique index (WHERE status='use') at real DB — see Role.name note
+  name      String
+  status    String   @default("use") // use, delete
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("examples")
+}
+
+// ============================================================================
+//  AUDIT TRAIL — generic "who changed what, when" log. Reuse as-is.
+//  Deliberately has NO FK relation to any entity or to User: `actorId`/`entityId`
+//  are loose ints. Why:
+//   - survives even if the source row is hard-deleted (the log outlives it)
+//   - avoids SQL Server's multi-cascade-path rejection when many tables would
+//     otherwise need FKs converging here (see GUIDE §6.3)
+//  `changes` is a JSON string (SQL Server has no Json type) shaped { field: { from, to } }
+//  (or a hand-built object for state transitions). Written via utils/auditLog.js, read
+//  via AuditLogController (which resolves actor names by manual lookup, not an include).
+// ============================================================================
+
+model AuditLog {
+  id         Int      @id @default(autoincrement())
+  entityType String // e.g. "Example", "Role", "User"
+  entityId   Int // id of the affected row (loose — no FK)
+  action     String // create, update, delete, ...
+  actorId    Int? // User.id of who did it (loose — no FK), null for system/cron actions
+  changes    String?  @db.NVarChar(Max) // JSON string: { field: { from, to } } or hand-built
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([actorId])
+  @@map("audit_logs")
+}

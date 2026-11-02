@@ -1,0 +1,138 @@
+const bcrypt = require('bcryptjs');
+const prisma = require('../utils/prismaClient');
+const {
+    signAccessToken,
+    hashToken,
+    generateRefreshToken,
+    REFRESH_COOKIE_NAME,
+    REFRESH_COOKIE_OPTIONS,
+} = require('../utils/tokenUtils');
+
+// Flatten a user's roles → role names + a de-duped permission code list, both embedded
+// in the access token so requirePermission() authorizes without a DB round-trip.
+async function loadUserAuth(userId) {
+    const user = await prisma.user.findFirst({
+        where: { id: userId, status: 'use' },
+        include: {
+            authCredential: true,
+            roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } },
+        },
+    });
+    if (!user) return null;
+
+    const roles = user.roles.map((ur) => ur.role.name);
+    const permissions = [
+        ...new Set(user.roles.flatMap((ur) => ur.role.permissions.map((rp) => rp.permission.code))),
+    ];
+    return { user, roles, permissions };
+}
+
+// Issue a fresh access token AND rotate the refresh token (delete the presented one,
+// persist the hash of a brand-new one, set it as an httpOnly cookie). Returns the JSON
+// body the frontend expects. `oldTokenHash` is null on first login.
+async function issueSession(res, auth, oldTokenHash) {
+    const mustChangePassword = auth.user.authCredential?.mustChangePassword ?? false;
+    const accessToken = signAccessToken({
+        userId: auth.user.id,
+        name: auth.user.name,
+        roles: auth.roles,
+        permissions: auth.permissions,
+        mustChangePassword,
+    });
+
+    const refresh = generateRefreshToken();
+    await prisma.$transaction(async (tx) => {
+        if (oldTokenHash) await tx.refreshToken.deleteMany({ where: { tokenHash: oldTokenHash } });
+        await tx.refreshToken.create({
+            data: { userId: auth.user.id, tokenHash: refresh.tokenHash, expiresAt: refresh.expiresAt },
+        });
+    });
+    res.cookie(REFRESH_COOKIE_NAME, refresh.token, REFRESH_COOKIE_OPTIONS);
+
+    return {
+        message: 'success',
+        accessToken,
+        user: { id: auth.user.id, name: auth.user.name, roles: auth.roles },
+        mustChangePassword,
+    };
+}
+
+module.exports = {
+    login: async (req, res) => {
+        try {
+            const { username, password } = req.body;
+            const cred = await prisma.authCredential.findUnique({ where: { username } });
+            if (!cred) return res.status(401).send({ message: 'Invalid username or password' });
+
+            const ok = await bcrypt.compare(password, cred.passwordHash);
+            if (!ok) return res.status(401).send({ message: 'Invalid username or password' });
+
+            const auth = await loadUserAuth(cred.userId);
+            if (!auth) return res.status(401).send({ message: 'Account is inactive' });
+
+            return res.send(await issueSession(res, auth, null));
+        } catch (e) {
+            return res.status(500).send({ message: e.message });
+        }
+    },
+
+    // Exchange the httpOnly refresh cookie for a new access token (called on page reload
+    // or after a 401). Rejects expired/unknown tokens.
+    refresh: async (req, res) => {
+        try {
+            const raw = req.cookies?.[REFRESH_COOKIE_NAME];
+            if (!raw) return res.status(401).send({ message: 'No refresh token' });
+
+            const tokenHash = hashToken(raw);
+            const stored = await prisma.refreshToken.findUnique({ where: { tokenHash } });
+            if (!stored || stored.expiresAt < new Date()) {
+                return res.status(401).send({ message: 'Refresh token expired' });
+            }
+
+            const auth = await loadUserAuth(stored.userId);
+            if (!auth) return res.status(401).send({ message: 'Account is inactive' });
+
+            return res.send(await issueSession(res, auth, tokenHash));
+        } catch (e) {
+            return res.status(500).send({ message: e.message });
+        }
+    },
+
+    logout: async (req, res) => {
+        try {
+            const raw = req.cookies?.[REFRESH_COOKIE_NAME];
+            if (raw) await prisma.refreshToken.deleteMany({ where: { tokenHash: hashToken(raw) } });
+            res.clearCookie(REFRESH_COOKIE_NAME, { path: REFRESH_COOKIE_OPTIONS.path });
+            return res.send({ message: 'success' });
+        } catch (e) {
+            return res.status(500).send({ message: e.message });
+        }
+    },
+
+    // Runs behind authGuard. Verifies the old password, stores a new hash, clears the
+    // mustChangePassword flag, and re-issues a session with the updated flag.
+    changePassword: async (req, res) => {
+        try {
+            const { oldPassword, newPassword } = req.body;
+            if (!newPassword || newPassword.length < 6) {
+                return res.status(400).send({ message: 'New password must be at least 6 characters' });
+            }
+            const userId = req.user.sub;
+            const cred = await prisma.authCredential.findUnique({ where: { userId } });
+            if (!cred) return res.status(404).send({ message: 'Credential not found' });
+
+            const ok = await bcrypt.compare(oldPassword, cred.passwordHash);
+            if (!ok) return res.status(400).send({ message: 'Old password is incorrect' });
+
+            await prisma.authCredential.update({
+                where: { userId },
+                data: { passwordHash: await bcrypt.hash(newPassword, 10), mustChangePassword: false },
+            });
+
+            const auth = await loadUserAuth(userId);
+            return res.send(await issueSession(res, auth, null));
+        } catch (e) {
+            return res.status(500).send({ message: e.message });
+        }
+    },
+};
