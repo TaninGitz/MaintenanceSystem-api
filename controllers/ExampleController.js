@@ -35,7 +35,7 @@ module.exports = {
         } catch (e) {
             // P2002 = unique constraint (here: `code`). Turn the raw DB error into a
             // message the UI can show, instead of a 500.
-            if (e.code === 'P2002') return res.status(400).send({ message: 'Code already exists' });
+            if (e.code === 'P2002') return res.status(400).send({ message: 'รหัสนี้มีอยู่แล้ว' });
             return res.status(500).send({ message: e.message });
         }
     },
@@ -55,14 +55,14 @@ module.exports = {
                 data: { code, name },
             });
             if (result.count === 0) {
-                return res.status(409).send({ message: 'This record was changed by someone else. Please reload.' });
+                return res.status(409).send({ message: 'ข้อมูลนี้ถูกแก้ไขโดยผู้อื่นแล้ว กรุณาโหลดใหม่' });
             }
             // Audit: diff the fresh row against the pre-write snapshot (only changed fields logged).
             const after = await prisma.example.findFirst({ where: { id } });
             await logAudit(prisma, { entityType: 'Example', entityId: id, action: 'update', actorId: req.user?.sub, before, after });
             return res.send({ message: 'success' });
         } catch (e) {
-            if (e.code === 'P2002') return res.status(400).send({ message: 'Code already exists' });
+            if (e.code === 'P2002') return res.status(400).send({ message: 'รหัสนี้มีอยู่แล้ว' });
             return res.status(500).send({ message: e.message });
         }
     },
@@ -93,7 +93,7 @@ module.exports = {
                 data: { status: 'claimed' },
             });
             if (result.count === 0) {
-                return res.status(409).send({ message: 'Already claimed or unavailable' });
+                return res.status(409).send({ message: 'รายการนี้ถูกรับไปแล้ว หรือใช้งานไม่ได้' });
             }
             return res.send({ message: 'success' });
         } catch (e) {
@@ -116,7 +116,7 @@ module.exports = {
 
     importExcel: async (req, res) => {
         try {
-            if (!req.files?.fileExcel) return res.status(400).send({ message: 'No file uploaded' });
+            if (!req.files?.fileExcel) return res.status(400).send({ message: 'ยังไม่ได้เลือกไฟล์' });
             const rows = await readExcelUploadRows(req.files.fileExcel);
             let imported = 0;
             for (const row of rows) {

@@ -62,13 +62,13 @@ module.exports = {
         try {
             const { username, password } = req.body;
             const cred = await prisma.authCredential.findUnique({ where: { username } });
-            if (!cred) return res.status(401).send({ message: 'Invalid username or password' });
+            if (!cred) return res.status(401).send({ message: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง' });
 
             const ok = await bcrypt.compare(password, cred.passwordHash);
-            if (!ok) return res.status(401).send({ message: 'Invalid username or password' });
+            if (!ok) return res.status(401).send({ message: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง' });
 
             const auth = await loadUserAuth(cred.userId);
-            if (!auth) return res.status(401).send({ message: 'Account is inactive' });
+            if (!auth) return res.status(401).send({ message: 'บัญชีนี้ถูกปิดใช้งาน' });
 
             return res.send(await issueSession(res, auth, null));
         } catch (e) {
@@ -81,16 +81,16 @@ module.exports = {
     refresh: async (req, res) => {
         try {
             const raw = req.cookies?.[REFRESH_COOKIE_NAME];
-            if (!raw) return res.status(401).send({ message: 'No refresh token' });
+            if (!raw) return res.status(401).send({ message: 'Session หมดอายุ กรุณาเข้าสู่ระบบใหม่' });
 
             const tokenHash = hashToken(raw);
             const stored = await prisma.refreshToken.findUnique({ where: { tokenHash } });
             if (!stored || stored.expiresAt < new Date()) {
-                return res.status(401).send({ message: 'Refresh token expired' });
+                return res.status(401).send({ message: 'Session หมดอายุ กรุณาเข้าสู่ระบบใหม่' });
             }
 
             const auth = await loadUserAuth(stored.userId);
-            if (!auth) return res.status(401).send({ message: 'Account is inactive' });
+            if (!auth) return res.status(401).send({ message: 'บัญชีนี้ถูกปิดใช้งาน' });
 
             return res.send(await issueSession(res, auth, tokenHash));
         } catch (e) {
@@ -115,14 +115,14 @@ module.exports = {
         try {
             const { oldPassword, newPassword } = req.body;
             if (!newPassword || newPassword.length < 6) {
-                return res.status(400).send({ message: 'New password must be at least 6 characters' });
+                return res.status(400).send({ message: 'รหัสผ่านใหม่ต้องมีอย่างน้อย 6 ตัวอักษร' });
             }
             const userId = req.user.sub;
             const cred = await prisma.authCredential.findUnique({ where: { userId } });
-            if (!cred) return res.status(404).send({ message: 'Credential not found' });
+            if (!cred) return res.status(404).send({ message: 'ไม่พบบัญชีผู้ใช้' });
 
             const ok = await bcrypt.compare(oldPassword, cred.passwordHash);
-            if (!ok) return res.status(400).send({ message: 'Old password is incorrect' });
+            if (!ok) return res.status(400).send({ message: 'รหัสผ่านปัจจุบันไม่ถูกต้อง' });
 
             await prisma.authCredential.update({
                 where: { userId },
