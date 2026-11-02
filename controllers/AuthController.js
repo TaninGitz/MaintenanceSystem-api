@@ -35,6 +35,8 @@ async function issueSession(res, auth, oldTokenHash) {
     const accessToken = signAccessToken({
         userId: auth.user.id,
         name: auth.user.name,
+        employeeCode: auth.user.employeeCode,
+        departmentId: auth.user.departmentId,
         roles: auth.roles,
         permissions: auth.permissions,
         mustChangePassword,
@@ -52,7 +54,13 @@ async function issueSession(res, auth, oldTokenHash) {
     return {
         message: 'success',
         accessToken,
-        user: { id: auth.user.id, name: auth.user.name, roles: auth.roles },
+        user: {
+            id: auth.user.id,
+            name: auth.user.name,
+            employeeCode: auth.user.employeeCode,
+            departmentId: auth.user.departmentId,
+            roles: auth.roles,
+        },
         mustChangePassword,
     };
 }
@@ -60,12 +68,19 @@ async function issueSession(res, auth, oldTokenHash) {
 module.exports = {
     login: async (req, res) => {
         try {
-            const { username, password } = req.body;
-            const cred = await prisma.authCredential.findUnique({ where: { username } });
-            if (!cred) return res.status(401).send({ message: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง' });
+            // Login id = User.employeeCode (B2a). Same message for every miss — don't reveal
+            // whether the employee code exists.
+            const employeeCode = String(req.body.employeeCode ?? '').trim();
+            const password = String(req.body.password ?? '');
+            const denied = () => res.status(401).send({ message: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง' });
+            if (!employeeCode || !password) return denied();
+
+            const user = await prisma.user.findUnique({ where: { employeeCode }, include: { authCredential: true } });
+            const cred = user?.authCredential;
+            if (!cred) return denied();
 
             const ok = await bcrypt.compare(password, cred.passwordHash);
-            if (!ok) return res.status(401).send({ message: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง' });
+            if (!ok) return denied();
 
             const auth = await loadUserAuth(cred.userId);
             if (!auth) return res.status(401).send({ message: 'บัญชีนี้ถูกปิดใช้งาน' });

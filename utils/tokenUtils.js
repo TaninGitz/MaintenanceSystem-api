@@ -6,9 +6,10 @@ const REFRESH_TOKEN_EXPIRES_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 // Short-lived access token — carries roles + permissions so requirePermission() can
 // authorize per-route without a DB hit. Keep the payload small.
-function signAccessToken({ userId, name, roles, permissions, mustChangePassword }) {
+// employeeCode/departmentId let the UI show who's in and scope "my department" views (spec §3).
+function signAccessToken({ userId, name, employeeCode, departmentId, roles, permissions, mustChangePassword }) {
     return jwt.sign(
-        { sub: userId, name, roles, permissions, mustChangePassword },
+        { sub: userId, name, employeeCode, departmentId, roles, permissions, mustChangePassword },
         process.env.SECRET_KEY,
         { expiresIn: ACCESS_TOKEN_EXPIRES_IN }
     );

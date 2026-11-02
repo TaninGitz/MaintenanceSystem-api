@@ -59,17 +59,39 @@ model RolePermission {
   @@map("role_permissions")
 }
 
+// A user IS an employee (spec §3/§4 — no HR link, everyone in the system is a user).
+// Exactly ONE role per user (spec §3) — UserRole stays many-to-many for the template's
+// RBAC plumbing; the single-role rule is enforced where users are written (B12).
 model User {
   id             Int             @id @default(autoincrement())
+  employeeCode   String          @unique // รหัสพนักงาน — the login id. Never reused (users are never deleted).
   name           String
-  status         String          @default("use") // use, delete
+  // Nullable at DB level: a system ADMIN may belong to no department. Required for every other
+  // role — enforced when users are created/edited (B12), not here (avoids seed data in migrations).
+  departmentId   Int?
+  status         String          @default("use") // use, inactive (spec §4.3: never delete — deactivate)
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
+  department     Department?     @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   authCredential AuthCredential?
   roles          UserRole[]
   refreshTokens  RefreshToken[]
 
+  @@index([departmentId])
   @@map("users")
+}
+
+// แผนก — scopes what REQUESTER / REQUESTER_LEAD can see (spec §3). Management screen is B3.
+model Department {
+  id        Int      @id @default(autoincrement())
+  code      String   @unique // filtered unique index (WHERE status='use') at real DB — see Role.name note
+  name      String
+  status    String   @default("use") // use, delete
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  users     User[]
+
+  @@map("departments")
 }
 
 model UserRole {
@@ -84,8 +106,7 @@ model UserRole {
 
 model AuthCredential {
   id                 Int      @id @default(autoincrement())
-  userId             Int      @unique
-  username           String   @unique
+  userId             Int      @unique // login id is User.employeeCode
   passwordHash       String
   mustChangePassword Boolean  @default(true) // force change on first login
   createdAt          DateTime @default(now())
