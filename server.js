@@ -15,6 +15,8 @@ const authController = require('./controllers/AuthController');
 const departmentController = require('./controllers/DepartmentController');
 const lineController = require('./controllers/LineController');
 const machineController = require('./controllers/MachineController');
+const componentTypeController = require('./controllers/ComponentTypeController');
+const componentController = require('./controllers/ComponentController');
 const auditLogController = require('./controllers/AuditLogController');
 
 const app = express();
@@ -60,6 +62,18 @@ app.get('/api/machine/by-code/:code', authGuard, (req, res) => machineController
 app.post('/api/machine/create', authGuard, requirePermission('master.manage'), (req, res) => machineController.create(req, res));
 app.put('/api/machine/update', authGuard, requirePermission('master.manage'), (req, res) => machineController.update(req, res));
 app.put('/api/machine/status', authGuard, requirePermission('master.manage'), (req, res) => machineController.setStatus(req, res));
+
+// ---- Master: ประเภท Component + Component tree (B4b) ------------------------------
+app.get('/api/component-type/list', authGuard, (req, res) => componentTypeController.list(req, res));
+app.post('/api/component-type/create', authGuard, requirePermission('master.manage'), (req, res) => componentTypeController.create(req, res));
+app.put('/api/component-type/update', authGuard, requirePermission('master.manage'), (req, res) => componentTypeController.update(req, res));
+app.delete('/api/component-type/remove/:id', authGuard, requirePermission('master.manage'), (req, res) => componentTypeController.remove(req, res));
+
+app.get('/api/component/list', authGuard, (req, res) => componentController.list(req, res));
+app.post('/api/component/create', authGuard, requirePermission('master.manage'), (req, res) => componentController.create(req, res));
+app.put('/api/component/update', authGuard, requirePermission('master.manage'), (req, res) => componentController.update(req, res));
+app.put('/api/component/status', authGuard, requirePermission('master.manage'), (req, res) => componentController.setStatus(req, res));
+app.post('/api/component/copy', authGuard, requirePermission('master.manage'), (req, res) => componentController.copy(req, res));
 
 // ---- AuditLogController (generic audit trail — see utils/auditLog.js) --------
 // requireAnyPermission demo: allow either the dedicated audit.view or a manage role to read

@@ -25,6 +25,21 @@ const MACHINES = [
     { code: 'M-WELD-02', name: 'Spot Weld #2', model: 'Spot Weld SW-5', line: 'B2' },
 ];
 
+// Component types + one machine's tree (B4b) — from the mockup. Copy it to the other
+// presses with "คัดลอกจากเครื่องอื่น" in the UI.
+const COMPONENT_TYPES = ['System', 'Pump', 'Seal', 'Cylinder', 'Valve', 'Motor', 'Sensor'];
+const PRESS_TREE = [
+    { name: 'ระบบไฮดรอลิก', type: 'System', children: [
+        { name: 'ปั๊มไฮดรอลิก', type: 'Pump', children: [{ name: 'ซีลเพลา', type: 'Seal' }] },
+        { name: 'กระบอกสูบหลัก', type: 'Cylinder', children: [{ name: 'ชุดซีลกระบอก', type: 'Seal' }] },
+        { name: 'Solenoid valve SV-1', type: 'Valve' },
+    ] },
+    { name: 'ระบบไฟฟ้า / ควบคุม', type: 'System', children: [
+        { name: 'มอเตอร์หลัก', type: 'Motor' },
+        { name: 'Safety light curtain LC-2', type: 'Sensor' },
+    ] },
+];
+
 const USERS = [
     { employeeCode: 'req01', name: 'สมชาย ใจดี', role: 'REQUESTER', dept: 'PROD1' },
     { employeeCode: 'lead01', name: 'สมศักดิ์ รักงาน', role: 'REQUESTER_LEAD', dept: 'PROD1' },
@@ -68,6 +83,25 @@ async function main() {
         const line = await prisma.line.findFirst({ where: { code: m.line, status: 'use' } });
         await prisma.machine.create({ data: { code: m.code, name: m.name, model: m.model, lineId: line.id } });
         console.log(`  + machine ${m.code}`);
+    }
+
+    const typeId = {};
+    for (const name of COMPONENT_TYPES) {
+        const row =
+            (await prisma.componentType.findFirst({ where: { name, status: 'use' } })) ??
+            (await prisma.componentType.create({ data: { name } }));
+        typeId[name] = row.id;
+    }
+    const press1 = await prisma.machine.findUnique({ where: { code: 'M-PRESS-01' } });
+    if ((await prisma.component.count({ where: { machineId: press1.id } })) === 0) {
+        const add = async (nodes, parentId) => {
+            for (const n of nodes) {
+                const row = await prisma.component.create({ data: { machineId: press1.id, parentId, name: n.name, componentTypeId: typeId[n.type] } });
+                if (n.children) await add(n.children, row.id);
+            }
+        };
+        await add(PRESS_TREE, null);
+        console.log('  + components on M-PRESS-01');
     }
 
     const passwordHash = await bcrypt.hash('demo1234', 10);

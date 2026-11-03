@@ -30,3 +30,13 @@ describe('validateCodeName (Department / Line master input)', () => {
         expect(validateCodeName({ code: 'A1', name: ['x'] }).ok).toBe(false);
     });
 });
+
+describe('validateName (name-only masters: ComponentType ≤50, Component ≤100)', () => {
+    const { validateName } = require('../masterInput');
+    it('trims, requires, caps length', () => {
+        expect(validateName({ name: ' Valve ' }, 50)).toEqual({ ok: true, value: { name: 'Valve' } });
+        expect(validateName({ name: ' ' }, 50)).toEqual({ ok: false, message: 'กรุณากรอกชื่อ' });
+        expect(validateName({ name: 'ก'.repeat(51) }, 50)).toEqual({ ok: false, message: 'ชื่อต้องไม่เกิน 50 ตัวอักษร' });
+        expect(validateName({ name: 5 }, 50).ok).toBe(false);
+    });
+});

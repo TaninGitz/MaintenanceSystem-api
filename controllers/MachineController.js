@@ -32,9 +32,10 @@ module.exports = {
                     ...(q ? { OR: [{ code: { contains: q } }, { name: { contains: q } }] } : {}),
                 },
                 orderBy: { code: 'asc' },
-                include: LINE_INCLUDE,
+                include: { ...LINE_INCLUDE, _count: { select: { components: { where: { status: 'use' } } } } },
             });
-            return res.send({ results: rows });
+            // componentCount = active components (mockup: "Press 200T · 14 components").
+            return res.send({ results: rows.map(({ _count, ...m }) => ({ ...m, componentCount: _count.components })) });
         } catch (e) {
             return res.status(500).send({ message: e.message });
         }

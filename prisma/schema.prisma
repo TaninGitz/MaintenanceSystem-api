@@ -206,10 +206,45 @@ model Machine {
   status    String   @default("use") @db.NVarChar(10) // use, inactive
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
-  line      Line     @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  line       Line        @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  components Component[]
 
   @@index([lineId])
   @@map("machines")
+}
+
+// ประเภท Component (B4b) — Valve, Motor, Cylinder ... Failure codes hang off it (B4c).
+model ComponentType {
+  id         Int         @id @default(autoincrement())
+  name       String      @unique @db.NVarChar(50) // filtered unique index (WHERE status='use') at real DB
+  status     String      @default("use") @db.NVarChar(10) // use, delete
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  components Component[]
+
+  @@map("component_types")
+}
+
+// จุดของเครื่อง (B4b, spec §5.1): one self-referencing tree per machine, ≤ 3 levels
+// (utils/componentTree). Never deleted — repair history points at it — only deactivated.
+// Self-relation + multiple paths → NoAction everywhere (SQL Server).
+model Component {
+  id              Int            @id @default(autoincrement())
+  machineId       Int
+  parentId        Int?
+  name            String         @db.NVarChar(100) // the word technicians actually use
+  componentTypeId Int? // group rows ("ระบบไฮดรอลิก") have no type
+  status          String         @default("use") @db.NVarChar(10) // use, inactive
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  machine         Machine        @relation(fields: [machineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  parent          Component?     @relation("ComponentTree", fields: [parentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  children        Component[]    @relation("ComponentTree")
+  componentType   ComponentType? @relation(fields: [componentTypeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([machineId])
+  @@index([parentId])
+  @@map("components")
 }
 
 // ============================================================================

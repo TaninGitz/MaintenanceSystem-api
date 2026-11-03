@@ -24,4 +24,12 @@ function validateMachineInput(body) {
     return { ok: true, value: { ...base.value, model: model || null } };
 }
 
-module.exports = { validateCodeName, validateMachineInput };
+// Name-only masters (B4b): ComponentType (max 50), Component (max 100).
+function validateName(body, max) {
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    if (!name) return { ok: false, message: 'กรุณากรอกชื่อ' };
+    if (name.length > max) return { ok: false, message: `ชื่อต้องไม่เกิน ${max} ตัวอักษร` };
+    return { ok: true, value: { name } };
+}
+
+module.exports = { validateCodeName, validateMachineInput, validateName };
