@@ -16,6 +16,15 @@ const LINES = [
     { code: 'B2', name: 'Welding', dept: 'PROD1' },
 ];
 
+// Machines (B4a) — codes as in the mockup.
+const MACHINES = [
+    { code: 'M-PRESS-01', name: 'Press 200T #1', model: 'Press 200T', line: 'A1' },
+    { code: 'M-PRESS-02', name: 'Press 200T #2', model: 'Press 200T', line: 'A1' },
+    { code: 'M-PRESS-03', name: 'Press 200T #3', model: 'Press 200T', line: 'A1' },
+    { code: 'M-WELD-01', name: 'Spot Weld #1', model: 'Spot Weld SW-5', line: 'B2' },
+    { code: 'M-WELD-02', name: 'Spot Weld #2', model: 'Spot Weld SW-5', line: 'B2' },
+];
+
 const USERS = [
     { employeeCode: 'req01', name: 'สมชาย ใจดี', role: 'REQUESTER', dept: 'PROD1' },
     { employeeCode: 'lead01', name: 'สมศักดิ์ รักงาน', role: 'REQUESTER_LEAD', dept: 'PROD1' },
@@ -52,6 +61,13 @@ async function main() {
         if (await prisma.line.findFirst({ where: { code: l.code, status: 'use' } })) continue;
         await prisma.line.create({ data: { code: l.code, name: l.name, departmentId: deptId[l.dept] } });
         console.log(`  + line ${l.code} · ${l.name}`);
+    }
+
+    for (const m of MACHINES) {
+        if (await prisma.machine.findUnique({ where: { code: m.code } })) continue;
+        const line = await prisma.line.findFirst({ where: { code: m.line, status: 'use' } });
+        await prisma.machine.create({ data: { code: m.code, name: m.name, model: m.model, lineId: line.id } });
+        console.log(`  + machine ${m.code}`);
     }
 
     const passwordHash = await bcrypt.hash('demo1234', 10);

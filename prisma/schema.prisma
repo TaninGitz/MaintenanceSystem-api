@@ -188,9 +188,28 @@ model Line {
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
   department   Department @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  machines     Machine[]
 
   @@index([departmentId])
   @@map("lines")
+}
+
+// เครื่องจักร (B4a, spec §5.1). Always on a line (central equipment gets a pseudo-line).
+// Never deleted — repair history points at it — only deactivated, so `code` is a plain
+// unique (never reused), printed into the QR URL /r/<code>.
+model Machine {
+  id        Int      @id @default(autoincrement())
+  code      String   @unique @db.NVarChar(20) // sizes = utils/masterInput
+  name      String   @db.NVarChar(100)
+  model     String?  @db.NVarChar(100) // free text until MachineModel (Phase 2)
+  lineId    Int
+  status    String   @default("use") @db.NVarChar(10) // use, inactive
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  line      Line     @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([lineId])
+  @@map("machines")
 }
 
 // ============================================================================

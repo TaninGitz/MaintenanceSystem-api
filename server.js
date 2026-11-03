@@ -14,6 +14,7 @@ const { UPLOAD_ROOT } = require('./utils/storageProvider');
 const authController = require('./controllers/AuthController');
 const departmentController = require('./controllers/DepartmentController');
 const lineController = require('./controllers/LineController');
+const machineController = require('./controllers/MachineController');
 const auditLogController = require('./controllers/AuditLogController');
 
 const app = express();
@@ -52,6 +53,13 @@ app.get('/api/line/list', authGuard, (req, res) => lineController.list(req, res)
 app.post('/api/line/create', authGuard, requirePermission('master.manage'), (req, res) => lineController.create(req, res));
 app.put('/api/line/update', authGuard, requirePermission('master.manage'), (req, res) => lineController.update(req, res));
 app.delete('/api/line/remove/:id', authGuard, requirePermission('master.manage'), (req, res) => lineController.remove(req, res));
+
+// ---- Master: เครื่องจักร (B4a) — no delete, only deactivate ---------------------
+app.get('/api/machine/list', authGuard, (req, res) => machineController.list(req, res));
+app.get('/api/machine/by-code/:code', authGuard, (req, res) => machineController.byCode(req, res));
+app.post('/api/machine/create', authGuard, requirePermission('master.manage'), (req, res) => machineController.create(req, res));
+app.put('/api/machine/update', authGuard, requirePermission('master.manage'), (req, res) => machineController.update(req, res));
+app.put('/api/machine/status', authGuard, requirePermission('master.manage'), (req, res) => machineController.setStatus(req, res));
 
 // ---- AuditLogController (generic audit trail — see utils/auditLog.js) --------
 // requireAnyPermission demo: allow either the dedicated audit.view or a manage role to read
