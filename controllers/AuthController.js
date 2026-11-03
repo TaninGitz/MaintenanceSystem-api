@@ -5,8 +5,10 @@ const {
     hashToken,
     generateRefreshToken,
     REFRESH_COOKIE_NAME,
-    REFRESH_COOKIE_OPTIONS,
+    REFRESH_COOKIE_PATH,
+    refreshCookieOptions,
 } = require('../utils/tokenUtils');
+const { idleTimeoutMs, normalizeLoginMethod } = require('../utils/sessionPolicy');
 
 // Flatten a user's roles → role names + a de-duped permission code list, both embedded
 // in the access token so requirePermission() authorizes without a DB round-trip.
@@ -29,8 +31,9 @@ async function loadUserAuth(userId) {
 
 // Issue a fresh access token AND rotate the refresh token (delete the presented one,
 // persist the hash of a brand-new one, set it as an httpOnly cookie). Returns the JSON
-// body the frontend expects. `oldTokenHash` is null on first login.
-async function issueSession(res, auth, oldTokenHash) {
+// body the frontend expects. `oldTokenHash` is null on first login. `loginMethod` is
+// carried across rotations so a card session stays a card session (5-min idle).
+async function issueSession(res, auth, oldTokenHash, loginMethod) {
     const mustChangePassword = auth.user.authCredential?.mustChangePassword ?? false;
     const accessToken = signAccessToken({
         userId: auth.user.id,
@@ -40,16 +43,17 @@ async function issueSession(res, auth, oldTokenHash) {
         roles: auth.roles,
         permissions: auth.permissions,
         mustChangePassword,
+        loginMethod,
     });
 
-    const refresh = generateRefreshToken();
+    const refresh = generateRefreshToken(loginMethod);
     await prisma.$transaction(async (tx) => {
         if (oldTokenHash) await tx.refreshToken.deleteMany({ where: { tokenHash: oldTokenHash } });
         await tx.refreshToken.create({
-            data: { userId: auth.user.id, tokenHash: refresh.tokenHash, expiresAt: refresh.expiresAt },
+            data: { userId: auth.user.id, tokenHash: refresh.tokenHash, loginMethod, expiresAt: refresh.expiresAt },
         });
     });
-    res.cookie(REFRESH_COOKIE_NAME, refresh.token, REFRESH_COOKIE_OPTIONS);
+    res.cookie(REFRESH_COOKIE_NAME, refresh.token, refreshCookieOptions(loginMethod));
 
     return {
         message: 'success',
@@ -62,6 +66,8 @@ async function issueSession(res, auth, oldTokenHash) {
             roles: auth.roles,
         },
         mustChangePassword,
+        loginMethod,
+        idleTimeoutSec: idleTimeoutMs(loginMethod) / 1000,
     };
 }
 
@@ -85,7 +91,7 @@ module.exports = {
             const auth = await loadUserAuth(cred.userId);
             if (!auth) return res.status(401).send({ message: 'บัญชีนี้ถูกปิดใช้งาน' });
 
-            return res.send(await issueSession(res, auth, null));
+            return res.send(await issueSession(res, auth, null, 'password'));
         } catch (e) {
             return res.status(500).send({ message: e.message });
         }
@@ -107,7 +113,7 @@ module.exports = {
             const auth = await loadUserAuth(stored.userId);
             if (!auth) return res.status(401).send({ message: 'บัญชีนี้ถูกปิดใช้งาน' });
 
-            return res.send(await issueSession(res, auth, tokenHash));
+            return res.send(await issueSession(res, auth, tokenHash, normalizeLoginMethod(stored.loginMethod)));
         } catch (e) {
             return res.status(500).send({ message: e.message });
         }
@@ -117,7 +123,7 @@ module.exports = {
         try {
             const raw = req.cookies?.[REFRESH_COOKIE_NAME];
             if (raw) await prisma.refreshToken.deleteMany({ where: { tokenHash: hashToken(raw) } });
-            res.clearCookie(REFRESH_COOKIE_NAME, { path: REFRESH_COOKIE_OPTIONS.path });
+            res.clearCookie(REFRESH_COOKIE_NAME, { path: REFRESH_COOKIE_PATH });
             return res.send({ message: 'success' });
         } catch (e) {
             return res.status(500).send({ message: e.message });
@@ -145,7 +151,7 @@ module.exports = {
             });
 
             const auth = await loadUserAuth(userId);
-            return res.send(await issueSession(res, auth, null));
+            return res.send(await issueSession(res, auth, null, normalizeLoginMethod(req.user.loginMethod)));
         } catch (e) {
             return res.status(500).send({ message: e.message });
         }

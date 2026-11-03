@@ -122,6 +122,8 @@ model RefreshToken {
   id        Int      @id @default(autoincrement())
   userId    Int
   tokenHash String   @unique
+  // 'password' | 'card' (utils/sessionPolicy) — decides the sliding expiry on rotation
+  loginMethod String @default("password") @db.NVarChar(10)
   expiresAt DateTime
   createdAt DateTime @default(now())
   user      User     @relation(fields: [userId], references: [id])
