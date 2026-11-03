@@ -22,12 +22,10 @@ const PERMISSIONS = [
     { code: 'master.manage', description: 'Master เครื่องจักร / Component / Failure code / อะไหล่' },
     { code: 'calendar.company', description: 'ปฏิทินวันหยุดบริษัท' },
     { code: 'calendar.line', description: 'วันทำงานพิเศษ / วันหยุดเฉพาะไลน์' },
-    { code: 'user.manage', description: 'จัดการผู้ใช้ / แผนก / บัตร' },
+    { code: 'user.manage', description: 'จัดการผู้ใช้ / แผนก / บัตร' }, // ไลน์อยู่ใต้ master.manage (B3)
     { code: 'role.manage', description: 'จัดการ Role และสิทธิ์' },
     { code: 'setting.manage', description: 'ค่าระบบ' },
     { code: 'audit.view', description: 'ดูประวัติการเปลี่ยนแปลง (Audit Log)' },
-    // Template example resource — removed together with Example in B3.
-    { code: 'example.manage', description: 'Example (ตัวอย่างของ template)' },
 ];
 
 const REQUESTER = ['repair.create', 'repair.view.dept', 'repair.cancel.own', 'report.view.dept'];
@@ -57,7 +55,6 @@ const ROLE_PERMISSIONS = {
         'role.manage',
         'setting.manage',
         'audit.view',
-        'example.manage',
     ],
 };
 

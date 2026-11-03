@@ -73,6 +73,10 @@ describe('rbacMatrix — spec §3.1 rows', () => {
     test('audit.view: SUPERVISOR + ADMIN (approved 2026-11-02, not in spec)', () => {
         expect(holders('audit.view')).toEqual(['ADMIN', 'SUPERVISOR']);
     });
+
+    test('template Example is gone (B3) — no example.manage', () => {
+        expect(PERMISSIONS.map((p) => p.code)).not.toContain('example.manage');
+    });
 });
 
 describe('permissionsOf', () => {

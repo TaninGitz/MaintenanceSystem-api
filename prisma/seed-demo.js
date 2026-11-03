@@ -1,4 +1,4 @@
-// DEV ONLY — demo departments + one user per role (+ one inactive user) for trying out
+// DEV ONLY — demo departments + lines + one user per role (+ one inactive user) for trying out
 // permissions. Password for all: demo1234 (no forced change). Run AFTER `npm run seed`:
 //   npm run seed:demo
 // Idempotent: existing employeeCodes / card numbers are skipped. Refuses to run with NODE_ENV=production.
@@ -8,6 +8,12 @@ const prisma = require('../utils/prismaClient');
 const DEPARTMENTS = [
     { code: 'PROD1', name: 'ฝ่ายผลิต 1' },
     { code: 'MT', name: 'ซ่อมบำรุง' },
+];
+
+// Production lines (B3) — names as in the mockup ("Line A1 · Press").
+const LINES = [
+    { code: 'A1', name: 'Press', dept: 'PROD1' },
+    { code: 'B2', name: 'Welding', dept: 'PROD1' },
 ];
 
 const USERS = [
@@ -40,6 +46,12 @@ async function main() {
             (await prisma.department.findFirst({ where: { code: d.code, status: 'use' } })) ??
             (await prisma.department.create({ data: d }));
         deptId[d.code] = row.id;
+    }
+
+    for (const l of LINES) {
+        if (await prisma.line.findFirst({ where: { code: l.code, status: 'use' } })) continue;
+        await prisma.line.create({ data: { code: l.code, name: l.name, departmentId: deptId[l.dept] } });
+        console.log(`  + line ${l.code} · ${l.name}`);
     }
 
     const passwordHash = await bcrypt.hash('demo1234', 10);

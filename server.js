@@ -12,7 +12,8 @@ const { loginLimiter, cardLoginLimiter } = require('./middlewares/rateLimiter');
 const { UPLOAD_ROOT } = require('./utils/storageProvider');
 
 const authController = require('./controllers/AuthController');
-const exampleController = require('./controllers/ExampleController');
+const departmentController = require('./controllers/DepartmentController');
+const lineController = require('./controllers/LineController');
 const auditLogController = require('./controllers/AuditLogController');
 
 const app = express();
@@ -39,16 +40,18 @@ app.post('/api/auth/refresh', (req, res) => authController.refresh(req, res));
 app.post('/api/auth/logout', (req, res) => authController.logout(req, res));
 app.post('/api/auth/change-password', authGuard, (req, res) => authController.changePassword(req, res));
 
-// ---- ExampleController (reference master-data resource) ---------------------
+// ---- Master: แผนก / ไลน์ (B3) ---------------------------------------------------
 // Mount pattern: authGuard first, then requirePermission('<resource>.manage').
-// Read endpoints often need only authGuard; mutations need the permission.
-app.get('/api/example/list', authGuard, (req, res) => exampleController.list(req, res));
-app.post('/api/example/create', authGuard, requirePermission('example.manage'), (req, res) => exampleController.create(req, res));
-app.put('/api/example/update', authGuard, requirePermission('example.manage'), (req, res) => exampleController.update(req, res));
-app.delete('/api/example/remove/:id', authGuard, requirePermission('example.manage'), (req, res) => exampleController.remove(req, res));
-app.post('/api/example/claim/:id', authGuard, requirePermission('example.manage'), (req, res) => exampleController.claim(req, res));
-app.get('/api/example/export', authGuard, requirePermission('example.manage'), (req, res) => exampleController.exportExcel(req, res));
-app.post('/api/example/import', authGuard, requirePermission('example.manage'), (req, res) => exampleController.importExcel(req, res));
+// Reads need only authGuard (dropdowns/filters everywhere); writes need the permission.
+app.get('/api/department/list', authGuard, (req, res) => departmentController.list(req, res));
+app.post('/api/department/create', authGuard, requirePermission('user.manage'), (req, res) => departmentController.create(req, res));
+app.put('/api/department/update', authGuard, requirePermission('user.manage'), (req, res) => departmentController.update(req, res));
+app.delete('/api/department/remove/:id', authGuard, requirePermission('user.manage'), (req, res) => departmentController.remove(req, res));
+
+app.get('/api/line/list', authGuard, (req, res) => lineController.list(req, res));
+app.post('/api/line/create', authGuard, requirePermission('master.manage'), (req, res) => lineController.create(req, res));
+app.put('/api/line/update', authGuard, requirePermission('master.manage'), (req, res) => lineController.update(req, res));
+app.delete('/api/line/remove/:id', authGuard, requirePermission('master.manage'), (req, res) => lineController.remove(req, res));
 
 // ---- AuditLogController (generic audit trail — see utils/auditLog.js) --------
 // requireAnyPermission demo: allow either the dedicated audit.view or a manage role to read

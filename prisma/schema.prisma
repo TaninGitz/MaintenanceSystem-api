@@ -1,5 +1,5 @@
 // ============================================================================
-//  Prisma schema — SKELETON (RBAC + Auth core + one example master-data model)
+//  Prisma schema — RBAC + Auth core + MaintenanceSystem domain
 //  Add your own domain models below the marked section. Keep the conventions.
 // ============================================================================
 
@@ -128,6 +128,7 @@ model Department {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   users     User[]
+  lines     Line[]
 
   @@map("departments")
 }
@@ -171,21 +172,25 @@ model RefreshToken {
 }
 
 // ============================================================================
-//  EXAMPLE domain model — copy this shape for your own master data, then delete.
-//  Conventions: soft delete via `status`, no Prisma enums (String + comment),
-//  `@updatedAt` for optimistic checks. `code` gets a filtered unique index in a
-//  raw migration (see GUIDE) so codes are reusable after soft delete.
+//  Master data (spec §5). Conventions: soft delete via `status`, no Prisma enums
+//  (String + comment), `@updatedAt` for optimistic checks. `code` gets a filtered
+//  unique index in a raw migration (see GUIDE) so codes are reusable after soft delete.
 // ============================================================================
 
-model Example {
-  id        Int      @id @default(autoincrement())
-  code      String   @unique // filtered unique index (WHERE status='use') at real DB — see Role.name note
-  name      String
-  status    String   @default("use") // use, delete
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+// ไลน์ผลิต (B3) — belongs to one แผนก; machines (B4) and line calendars (B5) hang off it.
+// Code is unique factory-wide ("Line A1"), not per department.
+model Line {
+  id           Int        @id @default(autoincrement())
+  code         String     @unique @db.NVarChar(20) // filtered unique index (WHERE status='use') at real DB — see Role.name note · sizes = utils/masterInput
+  name         String     @db.NVarChar(100)
+  departmentId Int
+  status       String     @default("use") @db.NVarChar(10) // use, delete
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  department   Department @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
-  @@map("examples")
+  @@index([departmentId])
+  @@map("lines")
 }
 
 // ============================================================================
