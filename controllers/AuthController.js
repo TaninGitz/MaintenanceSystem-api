@@ -9,6 +9,8 @@ const {
     refreshCookieOptions,
 } = require('../utils/tokenUtils');
 const { idleTimeoutMs, normalizeLoginMethod } = require('../utils/sessionPolicy');
+const { normalizeCardNo } = require('../utils/cardNo');
+const { recordLogin } = require('../utils/loginLog');
 
 // Flatten a user's roles → role names + a de-duped permission code list, both embedded
 // in the access token so requirePermission() authorizes without a DB round-trip.
@@ -78,20 +80,65 @@ module.exports = {
             // whether the employee code exists.
             const employeeCode = String(req.body.employeeCode ?? '').trim();
             const password = String(req.body.password ?? '');
-            const denied = () => res.status(401).send({ message: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง' });
-            if (!employeeCode || !password) return denied();
+            const log = (entry) => recordLogin(req, { method: 'password', identifier: employeeCode, ...entry });
+            const denied = async (failReason, userId) => {
+                await log({ success: false, failReason, userId });
+                return res.status(401).send({ message: 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง' });
+            };
+            if (!employeeCode || !password) return denied('INVALID_INPUT');
 
             const user = await prisma.user.findUnique({ where: { employeeCode }, include: { authCredential: true } });
             const cred = user?.authCredential;
-            if (!cred) return denied();
+            if (!cred) return denied('UNKNOWN_USER');
 
             const ok = await bcrypt.compare(password, cred.passwordHash);
-            if (!ok) return denied();
+            if (!ok) return denied('WRONG_PASSWORD', user.id);
 
             const auth = await loadUserAuth(cred.userId);
-            if (!auth) return res.status(401).send({ message: 'บัญชีนี้ถูกปิดใช้งาน' });
+            if (!auth) {
+                await log({ success: false, failReason: 'INACTIVE_USER', userId: user.id });
+                return res.status(401).send({ message: 'บัญชีนี้ถูกปิดใช้งาน' });
+            }
 
-            return res.send(await issueSession(res, auth, null, 'password'));
+            const body = await issueSession(res, auth, null, 'password');
+            await log({ success: true, userId: user.id });
+            return res.send(body);
+        } catch (e) {
+            return res.status(500).send({ message: e.message });
+        }
+    },
+
+    // Tap-to-login with an RFID card (B2b). The browser decides "this was a card reader,
+    // not a person typing" by keystroke speed; the server can't, so it only trusts that the
+    // number belongs to an active card of an active user. Card numbers are printed on the
+    // card — cardLoginLimiter throttles guessing (failed attempts only).
+    cardLogin: async (req, res) => {
+        try {
+            const raw = req.body.cardNo;
+            const cardNo = normalizeCardNo(raw);
+            const log = (entry) => recordLogin(req, { method: 'card', identifier: cardNo ?? String(raw ?? ''), ...entry });
+            const denied = async (failReason, userId) => {
+                await log({ success: false, failReason, userId });
+                return res.status(401).send({ message: 'ไม่พบบัตรนี้ในระบบ หรือบัตรถูกยกเลิกแล้ว' });
+            };
+            if (!cardNo) return denied('INVALID_INPUT');
+
+            const card = await prisma.employeeCard.findFirst({ where: { cardNo, status: 'active' } });
+            if (!card) {
+                // Revoked vs never-registered: same message to the tapper, but tell them apart in the log.
+                const revoked = await prisma.employeeCard.findFirst({ where: { cardNo }, orderBy: { id: 'desc' } });
+                return revoked ? denied('REVOKED_CARD', revoked.userId) : denied('UNKNOWN_CARD');
+            }
+
+            const auth = await loadUserAuth(card.userId);
+            if (!auth) {
+                await log({ success: false, failReason: 'INACTIVE_USER', userId: card.userId });
+                return res.status(401).send({ message: 'บัญชีนี้ถูกปิดใช้งาน' });
+            }
+
+            const body = await issueSession(res, auth, null, 'card');
+            await log({ success: true, userId: card.userId });
+            return res.send(body);
         } catch (e) {
             return res.status(500).send({ message: e.message });
         }

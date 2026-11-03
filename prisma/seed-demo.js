@@ -1,7 +1,7 @@
 // DEV ONLY — demo departments + one user per role (+ one inactive user) for trying out
 // permissions. Password for all: demo1234 (no forced change). Run AFTER `npm run seed`:
 //   npm run seed:demo
-// Idempotent: existing employeeCodes are skipped. Refuses to run with NODE_ENV=production.
+// Idempotent: existing employeeCodes / card numbers are skipped. Refuses to run with NODE_ENV=production.
 const bcrypt = require('bcryptjs');
 const prisma = require('../utils/prismaClient');
 
@@ -17,6 +17,18 @@ const USERS = [
     { employeeCode: 'leader01', name: 'ประยุทธ์ มั่นคง', role: 'LEADER', dept: 'MT' },
     { employeeCode: 'sup01', name: 'ประเสริฐ มีสุข', role: 'SUPERVISOR', dept: 'MT' },
     { employeeCode: 'off01', name: 'ผู้ใช้ ปิดใช้งาน', role: 'REQUESTER', dept: 'PROD1', status: 'inactive' },
+];
+
+// RFID cards (B2b). The first two are real cards tested with the line reader (History
+// "B2b prep"); the rest are made-up numbers you can "tap" by typing fast in tests.
+const CARDS = [
+    { cardNo: '1192853835', employeeCode: 'req01' },
+    { cardNo: '0157616269', employeeCode: 'tech01' },
+    { cardNo: '0000000002', employeeCode: 'lead01' },
+    { cardNo: '0000000004', employeeCode: 'leader01' },
+    { cardNo: '0000000005', employeeCode: 'sup01' },
+    { cardNo: '0000000006', employeeCode: 'off01' }, // active card, inactive user
+    { cardNo: '0000000099', employeeCode: 'req01', status: 'revoked' }, // lost card
 ];
 
 async function main() {
@@ -44,6 +56,16 @@ async function main() {
             await tx.authCredential.create({ data: { userId: user.id, passwordHash, mustChangePassword: false } });
         });
         console.log(`  + ${u.employeeCode} (${u.role})`);
+    }
+
+    for (const c of CARDS) {
+        if (await prisma.employeeCard.findFirst({ where: { cardNo: c.cardNo } })) continue;
+        const user = await prisma.user.findUnique({ where: { employeeCode: c.employeeCode } });
+        const revoked = c.status === 'revoked';
+        await prisma.employeeCard.create({
+            data: { userId: user.id, cardNo: c.cardNo, status: revoked ? 'revoked' : 'active', revokedAt: revoked ? new Date() : null },
+        });
+        console.log(`  + card ${c.cardNo} → ${c.employeeCode}${revoked ? ' (revoked)' : ''}`);
     }
     console.log('Demo seed complete — password for all demo users: demo1234');
 }

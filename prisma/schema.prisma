@@ -76,9 +76,47 @@ model User {
   authCredential AuthCredential?
   roles          UserRole[]
   refreshTokens  RefreshToken[]
+  cards          EmployeeCard[]
+  loginLogs      LoginLog[]
 
   @@index([departmentId])
   @@map("users")
+}
+
+// บัตรพนักงาน RFID (spec §4.2, B2b) — one person may hold several cards; a lost card is
+// revoked (never deleted) so the history stays. Card management UI is B12.
+model EmployeeCard {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  // 10 digits as the reader sends them (utils/cardNo). Filtered unique index
+  // (WHERE status='active') at real DB: a number is active for one person at a time,
+  // revoked rows may repeat — so always look up with findFirst + status:'active'.
+  cardNo    String    @unique @db.NVarChar(20)
+  status    String    @default("active") @db.NVarChar(10) // active, revoked
+  issuedAt  DateTime  @default(now())
+  revokedAt DateTime?
+  user      User      @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@map("employee_cards")
+}
+
+// Every login attempt, card or password, success or not (spec §4.2). Append-only.
+model LoginLog {
+  id         Int      @id @default(autoincrement())
+  userId     Int? // null when the employee code / card is unknown
+  method     String   @db.NVarChar(10) // password, card
+  identifier String   @db.NVarChar(50) // employee code or card number as entered
+  success    Boolean
+  failReason String?  @db.NVarChar(30) // UNKNOWN_USER, WRONG_PASSWORD, UNKNOWN_CARD, REVOKED_CARD, INACTIVE_USER, INVALID_INPUT
+  ip         String?  @db.NVarChar(64)
+  userAgent  String?  @db.NVarChar(400) // browsers can't read the PC name — UA is the best we get
+  createdAt  DateTime @default(now())
+  user       User?    @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([createdAt])
+  @@map("login_logs")
 }
 
 // แผนก — scopes what REQUESTER / REQUESTER_LEAD can see (spec §3). Management screen is B3.

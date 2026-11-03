@@ -8,7 +8,7 @@ const fileUpload = require('express-fileupload');
 const authGuard = require('./middlewares/authGuard');
 const requirePermission = require('./middlewares/requirePermission');
 const requireAnyPermission = require('./middlewares/requireAnyPermission');
-const { loginLimiter } = require('./middlewares/rateLimiter');
+const { loginLimiter, cardLoginLimiter } = require('./middlewares/rateLimiter');
 const { UPLOAD_ROOT } = require('./utils/storageProvider');
 
 const authController = require('./controllers/AuthController');
@@ -34,6 +34,7 @@ app.get('/api/health', (req, res) => res.send({ status: 'ok' }));
 
 // ---- AuthController ---------------------------------------------------------
 app.post('/api/auth/login', loginLimiter, (req, res) => authController.login(req, res));
+app.post('/api/auth/card-login', cardLoginLimiter, (req, res) => authController.cardLogin(req, res));
 app.post('/api/auth/refresh', (req, res) => authController.refresh(req, res));
 app.post('/api/auth/logout', (req, res) => authController.logout(req, res));
 app.post('/api/auth/change-password', authGuard, (req, res) => authController.changePassword(req, res));
