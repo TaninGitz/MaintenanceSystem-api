@@ -143,6 +143,13 @@ describe('validateStoppedAt (spec §8.2)', () => {
         expect(validateStoppedAt('2026-11-20T07:59:00Z', { now, prevDoneAt }).message).toMatch(/^ห้ามก่อนเวลาซ่อมเสร็จของใบก่อนหน้า/);
         expect(validateStoppedAt('2026-11-20T08:00:00Z', { now, prevDoneAt }).ok).toBe(true);
     });
+
+    it('same minute as the previous DONE (datetime-local has no seconds) → clamped to it', () => {
+        const prevDoneAt = new Date('2026-11-20T08:00:25Z');
+        expect(validateStoppedAt('2026-11-20T08:00:00Z', { now, prevDoneAt })).toEqual({ ok: true, value: prevDoneAt });
+        expect(validateStoppedAt('2026-11-20T07:59:30Z', { now, prevDoneAt }).ok).toBe(true); // < 60 s before
+        expect(validateStoppedAt('2026-11-20T07:59:25Z', { now, prevDoneAt }).ok).toBe(false); // a full minute before
+    });
 });
 
 describe('validateReport (spec §6.3)', () => {

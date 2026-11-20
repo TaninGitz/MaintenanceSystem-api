@@ -63,7 +63,12 @@ function validateStoppedAt(raw, { now, prevDoneAt = null }) {
     const t = raw instanceof Date ? raw : typeof raw === 'string' ? new Date(raw) : new Date(NaN);
     if (Number.isNaN(t.getTime())) return { ok: false, message: 'เวลาเครื่องหยุดไม่ถูกต้อง' };
     if (t.getTime() > now.getTime() + P.CLOCK_SKEW_MS) return { ok: false, message: 'เวลาเครื่องหยุดต้องไม่เป็นเวลาในอนาคต' };
-    const value = t.getTime() > now.getTime() ? new Date(now) : t;
+    let value = t.getTime() > now.getTime() ? new Date(now) : t;
+    // The form's datetime-local has minute precision: "11:14" right after a DONE at 11:14:25 is
+    // the same moment to the user → start the new downtime at that DONE (still no overlap).
+    if (prevDoneAt && value.getTime() < prevDoneAt.getTime() && prevDoneAt.getTime() - value.getTime() < 60 * 1000) {
+        value = new Date(prevDoneAt);
+    }
     if (now.getTime() - value.getTime() > P.STOPPED_AT_MAX_BACK_HOURS * 3600 * 1000) {
         return { ok: false, message: `เวลาเครื่องหยุดย้อนได้ไม่เกิน ${P.STOPPED_AT_MAX_BACK_HOURS} ชม.` };
     }
