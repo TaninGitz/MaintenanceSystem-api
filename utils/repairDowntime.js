@@ -16,11 +16,12 @@ async function computeDowntime(client, r, now = new Date()) {
 // Calendar days from..to ('YYYY-MM-DD', inclusive) changed → refresh downtimeNetMin of every
 // finished-at-least-once request whose span touches them. Run inside the calendar write's
 // transaction (tx) so the cache never disagrees with the calendar. Returns how many changed.
-async function recomputeRange(tx, { from, to, actorId = null, reason }) {
+// lineId = only that line's requests (a line exception changed); omit for company-wide changes.
+async function recomputeRange(tx, { from, to, lineId = null, actorId = null, reason }) {
     const rangeStart = new Date(dayStartUtc(from));
     const rangeEnd = new Date(dayStartUtc(to) + 24 * 3600 * 1000);
     const rows = await tx.repairRequest.findMany({
-        where: { lastDoneAt: { gt: rangeStart }, stoppedAt: { lt: rangeEnd } }, // gt also excludes null
+        where: { lastDoneAt: { gt: rangeStart }, stoppedAt: { lt: rangeEnd }, ...(lineId ? { lineId } : {}) }, // gt also excludes null
         select: { id: true, lineId: true, stoppedAt: true, lastDoneAt: true, downtimeNetMin: true },
     });
     let changed = 0;

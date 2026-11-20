@@ -2,15 +2,18 @@
 //
 // * Timestamps are UTC; calendar days are Asia/Bangkok local dates (+07:00, no DST).
 // * A working day counts all 24 h (spec §15 #9 decided 2026-11-20); no intra-day breaks (#12).
-// * Precedence: company holiday > weekly off. Line exceptions (OT / line-only off, P2) will
-//   sit on top of both — add them in dayStatus.
+// * Precedence: line exception (B5b: OFF = line-only day off, WORK = OT) > company holiday >
+//   weekly off. A day with an exception also carries `base` = what it would be without it.
 // * Weekly off is set per year: factory default (lineId null) + optional per-line row that
 //   REPLACES the default set ('' = the line works 7 days). Year not set → no weekly off.
 //
-// cal = { weekly: [{ year, lineId, weekdays: '0,6' }], holidays: { 'YYYY-MM-DD': name }, lineId }
+// cal = { weekly: [{ year, lineId, weekdays: '0,6' }], holidays: { 'YYYY-MM-DD': name },
+//         exceptions: { 'YYYY-MM-DD': { kind, reason } } (of cal.lineId; optional), lineId }
 const TZ_OFFSET_MS = 7 * 3600 * 1000;
 const DAY_MS = 24 * 3600 * 1000;
 const NAME_MAX = 100;
+const REASON_MAX = 200;
+const EXCEPTION_KINDS = ['OFF', 'WORK'];
 
 const isValidDate = (d) => d instanceof Date && !Number.isNaN(d.getTime());
 const pad = (n) => String(n).padStart(2, '0');
@@ -44,6 +47,16 @@ function weeklyFor(rows, lineId, year) {
 }
 
 function dayStatus(dateStr, cal) {
+    const base = normalDayStatus(dateStr, cal);
+    const ex = cal.exceptions?.[dateStr];
+    if (!ex) return base;
+    return ex.kind === 'OFF'
+        ? { off: true, reason: 'line_off', name: ex.reason, base }
+        : { off: false, reason: 'line_work', name: ex.reason, base };
+}
+
+// Company holiday > weekly off — the day without any line exception.
+function normalDayStatus(dateStr, cal) {
     const holiday = cal.holidays[dateStr];
     if (holiday !== undefined) return { off: true, reason: 'holiday', name: holiday };
     const weekday = new Date(`${dateStr}T00:00:00Z`).getUTCDay();
@@ -97,6 +110,38 @@ function validateWeekly(body) {
     return { ok: true, value: { year, lineId, weekdays: [...new Set(days)].sort((a, b) => a - b).join(',') } };
 }
 
+// body { lineId, date: 'YYYY-MM-DD', kind: 'OFF'|'WORK', reason } → { ok, value | message }.
+function validateLineException(body) {
+    const lineId = Number(body?.lineId);
+    if (!Number.isInteger(lineId) || lineId <= 0) return { ok: false, message: 'ไลน์ไม่ถูกต้อง' };
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(typeof body?.date === 'string' ? body.date.trim() : '');
+    const date = m && realDate(+m[1], +m[2], +m[3]);
+    if (!date) return { ok: false, message: 'วันที่ไม่ถูกต้อง' };
+    if (!EXCEPTION_KINDS.includes(body?.kind)) return { ok: false, message: 'ประเภทไม่ถูกต้อง' };
+    const reason = typeof body?.reason === 'string' ? body.reason.trim() : '';
+    if (!reason) return { ok: false, message: 'กรุณากรอกเหตุผล' };
+    if (reason.length > REASON_MAX) return { ok: false, message: `เหตุผลต้องไม่เกิน ${REASON_MAX} ตัวอักษร` };
+    return { ok: true, value: { lineId, date, kind: body.kind, reason } };
+}
+
+// An exception must change the day: OFF only on a normal working day, WORK only on an off day.
+// base = normalDayStatus of that day. null = fine, else the message.
+function exceptionEffectError(kind, base) {
+    if (kind === 'OFF' && base.off) return 'วันนี้เป็นวันหยุดของไลน์อยู่แล้ว';
+    if (kind === 'WORK' && !base.off) return 'วันนี้เป็นวันทำงานของไลน์อยู่แล้ว';
+    return null;
+}
+
+// Who may set/remove a line exception on `date` (user = req.user, today = Bangkok 'YYYY-MM-DD').
+// calendar.line required. SUP (= maintenance supervisor, spec §3 — owns no line) any line, today
+// onward; ADMIN (calendar.company) past days too — editing the past rewrites downtime of
+// finished repairs (user decisions 2026-11-20).
+function canEditLineDay(user, date, today) {
+    const perms = user?.permissions ?? [];
+    if (!perms.includes('calendar.line')) return false;
+    return perms.includes('calendar.company') || date >= today;
+}
+
 // Excel cell → 'YYYY-MM-DD' or null. Date cells arrive as UTC-midnight Dates (exceljs);
 // text may be ISO or D/M/YYYY, with a Buddhist year (> 2400) converted (−543).
 function parseHolidayDate(v) {
@@ -126,4 +171,18 @@ function parseHolidayRows(rows, existing) {
     });
 }
 
-module.exports = { localDate, dayStartUtc, weeklyFor, dayStatus, netDowntime, validateHoliday, validateWeekly, parseHolidayDate, parseHolidayRows };
+module.exports = {
+    localDate,
+    dayStartUtc,
+    weeklyFor,
+    dayStatus,
+    normalDayStatus,
+    netDowntime,
+    validateHoliday,
+    validateWeekly,
+    validateLineException,
+    exceptionEffectError,
+    canEditLineDay,
+    parseHolidayDate,
+    parseHolidayRows,
+};

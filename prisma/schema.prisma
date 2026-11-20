@@ -187,17 +187,18 @@ model RefreshToken {
 // ไลน์ผลิต (B3) — belongs to one แผนก; machines (B4) and line calendars (B5) hang off it.
 // Code is unique factory-wide ("Line A1"), not per department.
 model Line {
-  id           Int             @id @default(autoincrement())
-  code         String          @unique @db.NVarChar(20) // filtered unique index (WHERE status='use') at real DB — see Role.name note · sizes = utils/masterInput
-  name         String          @db.NVarChar(100)
-  departmentId Int
-  status       String          @default("use") @db.NVarChar(10) // use, delete
-  createdAt    DateTime        @default(now())
-  updatedAt    DateTime        @updatedAt
-  department   Department      @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  machines     Machine[]
-  weeklyOff    WeeklyOffDay[]
-  repairs      RepairRequest[]
+  id                 Int                     @id @default(autoincrement())
+  code               String                  @unique @db.NVarChar(20) // filtered unique index (WHERE status='use') at real DB — see Role.name note · sizes = utils/masterInput
+  name               String                  @db.NVarChar(100)
+  departmentId       Int
+  status             String                  @default("use") @db.NVarChar(10) // use, delete
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+  department         Department              @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  machines           Machine[]
+  weeklyOff          WeeklyOffDay[]
+  calendarExceptions LineCalendarException[]
+  repairs            RepairRequest[]
 
   @@index([departmentId])
   @@map("lines")
@@ -318,6 +319,24 @@ model CompanyHoliday {
   updatedAt DateTime @updatedAt
 
   @@map("company_holidays")
+}
+
+// Whole-day per-line exception (B5b, spec §5.4/§12): OFF = line-only day off, WORK = OT on a
+// weekly off / company holiday. Tops company holiday + weekly off (utils/workCalendar.dayStatus).
+// Line level only — never per machine. Soft delete; (lineId, date) filtered unique.
+model LineCalendarException {
+  id        Int      @id @default(autoincrement())
+  lineId    Int
+  date      DateTime @db.Date
+  kind      String   @db.NVarChar(10) // OFF, WORK
+  reason    String   @db.NVarChar(200)
+  status    String   @default("use") @db.NVarChar(10) // use, delete
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  line      Line     @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([lineId, date]) // filtered unique index (WHERE status='use') at real DB
+  @@map("line_calendar_exceptions")
 }
 
 // ใบแจ้งซ่อม (B6, spec §6–§8). Rules: utils/repairFlow (+ repairPolicy constants).

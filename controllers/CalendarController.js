@@ -1,11 +1,23 @@
 const prisma = require('../utils/prismaClient');
 const { logAudit } = require('../utils/auditLog');
 const { sendExcel, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
-const { dayStatus, weeklyFor, validateHoliday, validateWeekly, parseHolidayRows } = require('../utils/workCalendar');
+const {
+    localDate,
+    dayStatus,
+    normalDayStatus,
+    weeklyFor,
+    validateHoliday,
+    validateWeekly,
+    validateLineException,
+    exceptionEffectError,
+    canEditLineDay,
+    parseHolidayRows,
+} = require('../utils/workCalendar');
 const { loadCalendar, toDateStr, toDbDate } = require('../utils/calendarData');
 const { recomputeRange } = require('../utils/repairDowntime');
 
 // ปฏิทินวันทำงาน (B5, spec §5.4). Write = calendar.company (ADMIN); read = any signed-in user.
+// Line exceptions (B5b) = calendar.line, narrowed per day by workCalendar.canEditLineDay.
 // Rules live in utils/workCalendar. Every write is audited AND, in the same transaction,
 // recomputes downtimeNetMin of repair requests whose span touches the changed days (B6).
 const STALE = 'ข้อมูลนี้ถูกแก้ไขโดยผู้อื่นแล้ว กรุณาโหลดใหม่';
@@ -19,6 +31,17 @@ const yearOf = (raw) => {
 const shapeWeekly = (r) => ({ ...r, weekdays: r.weekdays === '' ? [] : r.weekdays.split(',').map(Number) });
 const shapeHoliday = (h) => ({ ...h, date: toDateStr(h.date) });
 const yearRange = (year, actorId, reason) => ({ from: `${year}-01-01`, to: `${year}-12-31`, actorId, reason });
+const shapeException = (e) => ({ lineId: e.lineId, date: toDateStr(e.date), kind: e.kind, reason: e.reason });
+
+// null when the user may edit that line's day, else { status, message }.
+async function lineEditGuard(user, lineId, date) {
+    const line = await prisma.line.findFirst({ where: { id: lineId, status: 'use' }, select: { id: true } });
+    if (!line) return { status: 400, message: 'ไม่พบไลน์ หรือถูกลบไปแล้ว' };
+    if (!canEditLineDay(user, date, localDate(new Date()))) {
+        return { status: 403, message: 'วันที่ผ่านมาแล้ว แก้ได้เฉพาะผู้ดูแลระบบ' };
+    }
+    return null;
+}
 const yearHolidays = (year) =>
     prisma.companyHoliday.findMany({
         where: { status: 'use', date: { gte: toDbDate(`${year}-01-01`), lte: toDbDate(`${year}-12-31`) } },
@@ -27,6 +50,8 @@ const yearHolidays = (year) =>
 
 module.exports = {
     // ?year=&month=(1-12)&lineId= → status of every day + whether weekly off is set that year.
+    // With a lineId each day also says whether this user may set its line exception (canEdit) —
+    // the UI only shows what the server decides.
     month: async (req, res) => {
         try {
             const year = yearOf(req.query.year);
@@ -37,11 +62,17 @@ module.exports = {
             const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
             const mm = String(month).padStart(2, '0');
             const from = `${year}-${mm}-01`;
-            const cal = await loadCalendar(prisma, { lineId, from, to: `${year}-${mm}-${last}` });
+            const [cal, line] = await Promise.all([
+                loadCalendar(prisma, { lineId, from, to: `${year}-${mm}-${last}` }),
+                lineId ? prisma.line.findFirst({ where: { id: lineId, status: 'use' }, select: { id: true } }) : null,
+            ]);
+            const today = localDate(new Date());
             const days = [];
             for (let d = 1; d <= last; d++) {
                 const date = `${year}-${mm}-${String(d).padStart(2, '0')}`;
-                days.push({ date, ...dayStatus(date, cal) });
+                const day = { date, ...dayStatus(date, cal) };
+                if (lineId) day.canEdit = !!line && canEditLineDay(req.user, date, today);
+                days.push(day);
             }
             return res.send({ result: { year, month, lineId, weeklySet: weeklyFor(cal.weekly, lineId, year) !== null, days } });
         } catch (e) {
@@ -268,6 +299,69 @@ module.exports = {
             return res.send({ created: fresh.length, updated: 0, skipped: rows.length - fresh.length });
         } catch (e) {
             if (e.code === 'P2002') return res.status(409).send({ message: 'มีการเพิ่มวันหยุดซ้ำระหว่างนำเข้า กรุณาลองใหม่' });
+            return res.status(500).send({ message: e.message });
+        }
+    },
+    // ---- line exceptions (B5b) ------------------------------------------------
+    // body { lineId, date, kind: OFF|WORK, reason } — sets (creates or replaces) that day's
+    // exception. Rejected when it would not change the day (OFF on an off day, WORK on a work day).
+    lineExceptionSave: async (req, res) => {
+        try {
+            const input = validateLineException(req.body);
+            if (!input.ok) return res.status(400).send({ message: input.message });
+            const { lineId, date, kind, reason } = input.value;
+            const guard = await lineEditGuard(req.user, lineId, date);
+            if (guard) return res.status(guard.status).send({ message: guard.message });
+
+            const error = await prisma.$transaction(async (tx) => {
+                const base = normalDayStatus(date, await loadCalendar(tx, { lineId, from: date, to: date }));
+                const effect = exceptionEffectError(kind, base);
+                if (effect) return { status: 400, message: effect };
+
+                const before = await tx.lineCalendarException.findFirst({ where: { lineId, date: toDbDate(date), status: 'use' } });
+                if (before) {
+                    if (before.kind === kind && before.reason === reason) return null; // nothing to change
+                    const result = await tx.lineCalendarException.updateMany({ where: { id: before.id, status: 'use' }, data: { kind, reason } });
+                    if (result.count === 0) return { status: 409, message: STALE }; // removed meanwhile
+                    const after = await tx.lineCalendarException.findUnique({ where: { id: before.id } });
+                    await logAudit(tx, { entityType: 'LineCalendarException', entityId: before.id, action: 'update', actorId: req.user?.sub, before: shapeException(before), after: shapeException(after) });
+                } else {
+                    const c = await tx.lineCalendarException.create({ data: { lineId, date: toDbDate(date), kind, reason } });
+                    await logAudit(tx, { entityType: 'LineCalendarException', entityId: c.id, action: 'create', actorId: req.user?.sub, after: shapeException(c) });
+                }
+                await recomputeRange(tx, { from: date, to: date, lineId, actorId: req.user?.sub, reason: `ข้อยกเว้นไลน์ ${date}` });
+                return null;
+            });
+            if (error) return res.status(error.status).send({ message: error.message });
+            return res.send({ message: 'success' });
+        } catch (e) {
+            if (e.code === 'P2002') return res.status(409).send({ message: STALE }); // two people created the same day at once
+            return res.status(500).send({ message: e.message });
+        }
+    },
+
+    // ?lineId=&date= — back to the normal calendar (soft delete).
+    lineExceptionRemove: async (req, res) => {
+        try {
+            // reuse validateLineException's lineId/date checks (kind/reason are placeholders)
+            const input = validateLineException({ lineId: req.query.lineId, date: req.query.date, kind: 'OFF', reason: '-' });
+            if (!input.ok) return res.status(400).send({ message: input.message });
+            const { lineId, date } = input.value;
+            const guard = await lineEditGuard(req.user, lineId, date);
+            if (guard) return res.status(guard.status).send({ message: guard.message });
+
+            const ok = await prisma.$transaction(async (tx) => {
+                const row = await tx.lineCalendarException.findFirst({ where: { lineId, date: toDbDate(date), status: 'use' } });
+                if (!row) return false;
+                const result = await tx.lineCalendarException.updateMany({ where: { id: row.id, status: 'use' }, data: { status: 'delete' } });
+                if (result.count === 0) return false;
+                await logAudit(tx, { entityType: 'LineCalendarException', entityId: row.id, action: 'delete', actorId: req.user?.sub, changes: { ...shapeException(row), status: { from: 'use', to: 'delete' } } });
+                await recomputeRange(tx, { from: date, to: date, lineId, actorId: req.user?.sub, reason: `ลบข้อยกเว้นไลน์ ${date}` });
+                return true;
+            });
+            if (!ok) return res.status(404).send({ message: 'ไม่พบข้อยกเว้นของวันนี้ หรือถูกลบไปแล้ว' });
+            return res.send({ message: 'success' });
+        } catch (e) {
             return res.status(500).send({ message: e.message });
         }
     },

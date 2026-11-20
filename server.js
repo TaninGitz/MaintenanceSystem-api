@@ -96,6 +96,9 @@ app.post('/api/calendar/holiday/import', authGuard, requirePermission('calendar.
 app.post('/api/calendar/holiday', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.holidayCreate(req, res));
 app.put('/api/calendar/holiday', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.holidayUpdate(req, res));
 app.delete('/api/calendar/holiday/:id', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.holidayRemove(req, res));
+// B5b line exceptions — calendar.line (SUP + ADMIN); past days = ADMIN (workCalendar.canEditLineDay)
+app.put('/api/calendar/line-exception', authGuard, requirePermission('calendar.line'), (req, res) => calendarController.lineExceptionSave(req, res));
+app.delete('/api/calendar/line-exception', authGuard, requirePermission('calendar.line'), (req, res) => calendarController.lineExceptionRemove(req, res));
 
 // ---- ใบแจ้งซ่อม (B6) — per-action rules in utils/repairFlow.allowedActions (checked in the
 // controller, so routes only need authGuard; create needs repair.create) ---------------------
