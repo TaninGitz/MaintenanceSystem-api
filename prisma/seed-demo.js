@@ -28,6 +28,21 @@ const MACHINES = [
 // Component types + one machine's tree (B4b) — from the mockup. Copy it to the other
 // presses with "คัดลอกจากเครื่องอื่น" in the UI.
 const COMPONENT_TYPES = ['System', 'Pump', 'Seal', 'Cylinder', 'Valve', 'Motor', 'Sensor'];
+const FAILURE_CODES = [
+    { group: 'SYMPTOM', code: 'S-01', name: 'ไม่ทำงาน' },
+    { group: 'SYMPTOM', code: 'S-02', name: 'เสียงดังผิดปกติ' },
+    { group: 'SYMPTOM', code: 'S-03', name: 'ร้อนเกิน' },
+    { group: 'SYMPTOM', code: 'S-04', name: 'รั่ว', types: ['Seal', 'Cylinder', 'Valve', 'Pump'] },
+    { group: 'SYMPTOM', code: 'S-05', name: 'แรงดันตก', types: ['Pump', 'Valve'] },
+    { group: 'CAUSE', code: 'C-01', name: 'สึกหรอ' },
+    { group: 'CAUSE', code: 'C-02', name: 'ขาดการหล่อลื่น' },
+    { group: 'CAUSE', code: 'C-03', name: 'ใช้งานผิดวิธี' },
+    { group: 'CAUSE', code: 'C-04', name: 'ซีลเสื่อมสภาพ', types: ['Seal'] },
+    { group: 'ACTION', code: 'A-01', name: 'เปลี่ยน' },
+    { group: 'ACTION', code: 'A-02', name: 'ปรับตั้ง' },
+    { group: 'ACTION', code: 'A-03', name: 'ทำความสะอาด' },
+    { group: 'ACTION', code: 'A-04', name: 'เปลี่ยนซีล', types: ['Seal', 'Cylinder'] },
+];
 const PRESS_TREE = [
     { name: 'ระบบไฮดรอลิก', type: 'System', children: [
         { name: 'ปั๊มไฮดรอลิก', type: 'Pump', children: [{ name: 'ซีลเพลา', type: 'Seal' }] },
@@ -102,6 +117,15 @@ async function main() {
         };
         await add(PRESS_TREE, null);
         console.log('  + components on M-PRESS-01');
+    }
+
+    // Failure codes (B4c, spec §5.2) — types = bound to those component types, none = general.
+    for (const f of FAILURE_CODES) {
+        if (await prisma.failureCode.findUnique({ where: { code: f.code } })) continue;
+        await prisma.failureCode.create({
+            data: { group: f.group, code: f.code, name: f.name, componentTypes: { create: (f.types ?? []).map((t) => ({ componentTypeId: typeId[t] })) } },
+        });
+        console.log(`  + failure code ${f.code}`);
     }
 
     const passwordHash = await bcrypt.hash('demo1234', 10);

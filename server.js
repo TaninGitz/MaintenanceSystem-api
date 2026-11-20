@@ -16,6 +16,7 @@ const departmentController = require('./controllers/DepartmentController');
 const lineController = require('./controllers/LineController');
 const machineController = require('./controllers/MachineController');
 const componentTypeController = require('./controllers/ComponentTypeController');
+const failureCodeController = require('./controllers/FailureCodeController');
 const componentController = require('./controllers/ComponentController');
 const auditLogController = require('./controllers/AuditLogController');
 
@@ -74,6 +75,12 @@ app.post('/api/component/create', authGuard, requirePermission('master.manage'),
 app.put('/api/component/update', authGuard, requirePermission('master.manage'), (req, res) => componentController.update(req, res));
 app.put('/api/component/status', authGuard, requirePermission('master.manage'), (req, res) => componentController.setStatus(req, res));
 app.post('/api/component/copy', authGuard, requirePermission('master.manage'), (req, res) => componentController.copy(req, res));
+
+// ---- Master: Failure code (B4c) — no delete, only deactivate ----------------------
+app.get('/api/failure-code/list', authGuard, (req, res) => failureCodeController.list(req, res));
+app.post('/api/failure-code/create', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.create(req, res));
+app.put('/api/failure-code/update', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.update(req, res));
+app.put('/api/failure-code/status', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.setStatus(req, res));
 
 // ---- AuditLogController (generic audit trail — see utils/auditLog.js) --------
 // requireAnyPermission demo: allow either the dedicated audit.view or a manage role to read

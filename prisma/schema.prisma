@@ -158,14 +158,14 @@ model AuthCredential {
 // Refresh tokens are stored HASHED (sha256) — never the raw token. Rotated on every
 // /api/auth/refresh (old row deleted, new row created). See utils/tokenUtils.js.
 model RefreshToken {
-  id        Int      @id @default(autoincrement())
-  userId    Int
-  tokenHash String   @unique
+  id          Int      @id @default(autoincrement())
+  userId      Int
+  tokenHash   String   @unique
   // 'password' | 'card' (utils/sessionPolicy) — decides the sliding expiry on rotation
-  loginMethod String @default("password") @db.NVarChar(10)
-  expiresAt DateTime
-  createdAt DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id])
+  loginMethod String   @default("password") @db.NVarChar(10)
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id])
 
   @@index([userId])
   @@map("refresh_tokens")
@@ -198,14 +198,14 @@ model Line {
 // Never deleted — repair history points at it — only deactivated, so `code` is a plain
 // unique (never reused), printed into the QR URL /r/<code>.
 model Machine {
-  id        Int      @id @default(autoincrement())
-  code      String   @unique @db.NVarChar(20) // sizes = utils/masterInput
-  name      String   @db.NVarChar(100)
-  model     String?  @db.NVarChar(100) // free text until MachineModel (Phase 2)
-  lineId    Int
-  status    String   @default("use") @db.NVarChar(10) // use, inactive
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id         Int         @id @default(autoincrement())
+  code       String      @unique @db.NVarChar(20) // sizes = utils/masterInput
+  name       String      @db.NVarChar(100)
+  model      String?     @db.NVarChar(100) // free text until MachineModel (Phase 2)
+  lineId     Int
+  status     String      @default("use") @db.NVarChar(10) // use, inactive
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
   line       Line        @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   components Component[]
 
@@ -215,12 +215,13 @@ model Machine {
 
 // ประเภท Component (B4b) — Valve, Motor, Cylinder ... Failure codes hang off it (B4c).
 model ComponentType {
-  id         Int         @id @default(autoincrement())
-  name       String      @unique @db.NVarChar(50) // filtered unique index (WHERE status='use') at real DB
-  status     String      @default("use") @db.NVarChar(10) // use, delete
-  createdAt  DateTime    @default(now())
-  updatedAt  DateTime    @updatedAt
-  components Component[]
+  id           Int                        @id @default(autoincrement())
+  name         String                     @unique @db.NVarChar(50) // filtered unique index (WHERE status='use') at real DB
+  status       String                     @default("use") @db.NVarChar(10) // use, delete
+  createdAt    DateTime                   @default(now())
+  updatedAt    DateTime                   @updatedAt
+  components   Component[]
+  failureCodes ComponentTypeFailureCode[]
 
   @@map("component_types")
 }
@@ -245,6 +246,34 @@ model Component {
   @@index([machineId])
   @@index([parentId])
   @@map("components")
+}
+
+// Failure code (B4c, spec §5.2). No delete — repair requests (B6) reference it; deactivate.
+// group is fixed after create. No ComponentTypeFailureCode rows = general code.
+// Rules: utils/failureCode.js
+model FailureCode {
+  id             Int                        @id @default(autoincrement())
+  group          String                     @db.NVarChar(10) // SYMPTOM, CAUSE, ACTION
+  code           String                     @unique @db.NVarChar(20) // sizes = utils/masterInput
+  name           String                     @db.NVarChar(100)
+  status         String                     @default("use") @db.NVarChar(10) // use, inactive
+  createdAt      DateTime                   @default(now())
+  updatedAt      DateTime                   @updatedAt
+  componentTypes ComponentTypeFailureCode[]
+
+  @@index([group])
+  @@map("failure_codes")
+}
+
+model ComponentTypeFailureCode {
+  failureCodeId   Int
+  componentTypeId Int
+  failureCode     FailureCode   @relation(fields: [failureCodeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  componentType   ComponentType @relation(fields: [componentTypeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([failureCodeId, componentTypeId])
+  @@index([componentTypeId])
+  @@map("component_type_failure_codes")
 }
 
 // ============================================================================
