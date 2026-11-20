@@ -1,0 +1,24 @@
+// DB side of the working calendar (B5): loads the `cal` object utils/workCalendar expects.
+// One loader for the month view now and for downtimeNetMin in B6 (+ recompute when a past
+// day is edited) — keep calendar reads here so every caller sees the same rules.
+const toDateStr = (d) => d.toISOString().slice(0, 10); // @db.Date comes back as UTC midnight
+const toDbDate = (s) => new Date(`${s}T00:00:00Z`);
+
+// from/to = 'YYYY-MM-DD' local dates (inclusive). lineId null = factory default view.
+async function loadCalendar(client, { lineId = null, from, to }) {
+    const years = [];
+    for (let y = Number(from.slice(0, 4)); y <= Number(to.slice(0, 4)); y++) years.push(y);
+    const [weekly, holidays] = await Promise.all([
+        client.weeklyOffDay.findMany({
+            where: { year: { in: years }, OR: [{ lineId: null }, ...(lineId ? [{ lineId }] : [])] },
+            select: { year: true, lineId: true, weekdays: true },
+        }),
+        client.companyHoliday.findMany({
+            where: { status: 'use', date: { gte: toDbDate(from), lte: toDbDate(to) } },
+            select: { date: true, name: true },
+        }),
+    ]);
+    return { lineId, weekly, holidays: Object.fromEntries(holidays.map((h) => [toDateStr(h.date), h.name])) };
+}
+
+module.exports = { loadCalendar, toDateStr, toDbDate };

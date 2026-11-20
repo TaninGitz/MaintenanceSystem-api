@@ -180,15 +180,16 @@ model RefreshToken {
 // ไลน์ผลิต (B3) — belongs to one แผนก; machines (B4) and line calendars (B5) hang off it.
 // Code is unique factory-wide ("Line A1"), not per department.
 model Line {
-  id           Int        @id @default(autoincrement())
-  code         String     @unique @db.NVarChar(20) // filtered unique index (WHERE status='use') at real DB — see Role.name note · sizes = utils/masterInput
-  name         String     @db.NVarChar(100)
+  id           Int            @id @default(autoincrement())
+  code         String         @unique @db.NVarChar(20) // filtered unique index (WHERE status='use') at real DB — see Role.name note · sizes = utils/masterInput
+  name         String         @db.NVarChar(100)
   departmentId Int
-  status       String     @default("use") @db.NVarChar(10) // use, delete
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
-  department   Department @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  status       String         @default("use") @db.NVarChar(10) // use, delete
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  department   Department     @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   machines     Machine[]
+  weeklyOff    WeeklyOffDay[]
 
   @@index([departmentId])
   @@map("lines")
@@ -274,6 +275,35 @@ model ComponentTypeFailureCode {
   @@id([failureCodeId, componentTypeId])
   @@index([componentTypeId])
   @@map("component_type_failure_codes")
+}
+
+// ปฏิทินวันทำงาน (B5, spec §5.4). Rules: utils/workCalendar.js — company holiday > weekly
+// off; days are Asia/Bangkok dates. Editing past days must recompute downtimeNetMin (B6+).
+// Weekly off per year: lineId null = factory default; a line row REPLACES the default set
+// ('' = works 7 days). Config row — reverting a line to the default deletes its row (audited).
+model WeeklyOffDay {
+  id        Int      @id @default(autoincrement())
+  year      Int
+  lineId    Int? // null = factory default
+  weekdays  String   @db.NVarChar(20) // "0,6" (0 = Sunday), "" = none
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  line      Line?    @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([year, lineId]) // SQL Server: NULL counts as one value → one factory row per year
+  @@map("weekly_off_days")
+}
+
+// Whole-day company holiday for every line (half-day = P2). Soft delete; date filtered unique.
+model CompanyHoliday {
+  id        Int      @id @default(autoincrement())
+  date      DateTime @unique @db.Date // filtered unique index (WHERE status='use') at real DB
+  name      String   @db.NVarChar(100)
+  status    String   @default("use") @db.NVarChar(10) // use, delete
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("company_holidays")
 }
 
 // ============================================================================

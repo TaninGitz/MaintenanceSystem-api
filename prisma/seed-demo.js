@@ -28,6 +28,11 @@ const MACHINES = [
 // Component types + one machine's tree (B4b) — from the mockup. Copy it to the other
 // presses with "คัดลอกจากเครื่องอื่น" in the UI.
 const COMPONENT_TYPES = ['System', 'Pump', 'Seal', 'Cylinder', 'Valve', 'Motor', 'Sensor'];
+const HOLIDAYS = [
+    { date: '2026-12-05', name: 'วันพ่อแห่งชาติ' },
+    { date: '2026-12-10', name: 'วันรัฐธรรมนูญ' },
+    { date: '2026-12-31', name: 'วันสิ้นปี' },
+];
 const FAILURE_CODES = [
     { group: 'SYMPTOM', code: 'S-01', name: 'ไม่ทำงาน' },
     { group: 'SYMPTOM', code: 'S-02', name: 'เสียงดังผิดปกติ' },
@@ -126,6 +131,20 @@ async function main() {
             data: { group: f.group, code: f.code, name: f.name, componentTypes: { create: (f.types ?? []).map((t) => ({ componentTypeId: typeId[t] })) } },
         });
         console.log(`  + failure code ${f.code}`);
+    }
+
+    // Working calendar 2026 (B5): factory = Sunday off, line B2 = Sat+Sun, a few holidays.
+    if ((await prisma.weeklyOffDay.count({ where: { year: 2026 } })) === 0) {
+        const b2 = await prisma.line.findFirst({ where: { code: 'B2', status: 'use' } });
+        await prisma.weeklyOffDay.create({ data: { year: 2026, lineId: null, weekdays: '0' } });
+        if (b2) await prisma.weeklyOffDay.create({ data: { year: 2026, lineId: b2.id, weekdays: '0,6' } });
+        console.log('  + weekly off 2026 (factory Sun, B2 Sat+Sun)');
+    }
+    for (const h of HOLIDAYS) {
+        const date = new Date(`${h.date}T00:00:00Z`);
+        if (await prisma.companyHoliday.findFirst({ where: { date, status: 'use' } })) continue;
+        await prisma.companyHoliday.create({ data: { date, name: h.name } });
+        console.log(`  + holiday ${h.date}`);
     }
 
     const passwordHash = await bcrypt.hash('demo1234', 10);

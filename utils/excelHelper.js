@@ -39,4 +39,14 @@ async function readExcelUploadRows(file) {
     return rows;
 }
 
-module.exports = { sendExcel, sendExcelWorkbook, readExcelUploadRows };
+/** exceljs cell value → plain value: rich text joined, formula → result, link → text. */
+function cellValue(v) {
+    if (v == null) return null;
+    if (typeof v !== 'object' || v instanceof Date) return v;
+    if (Array.isArray(v.richText)) return v.richText.map((r) => r.text).join('');
+    if ('result' in v) return cellValue(v.result);
+    if (typeof v.text === 'string') return v.text;
+    return null;
+}
+
+module.exports = { sendExcel, sendExcelWorkbook, readExcelUploadRows, cellValue };

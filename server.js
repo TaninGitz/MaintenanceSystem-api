@@ -17,6 +17,7 @@ const lineController = require('./controllers/LineController');
 const machineController = require('./controllers/MachineController');
 const componentTypeController = require('./controllers/ComponentTypeController');
 const failureCodeController = require('./controllers/FailureCodeController');
+const calendarController = require('./controllers/CalendarController');
 const componentController = require('./controllers/ComponentController');
 const auditLogController = require('./controllers/AuditLogController');
 
@@ -81,6 +82,19 @@ app.get('/api/failure-code/list', authGuard, (req, res) => failureCodeController
 app.post('/api/failure-code/create', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.create(req, res));
 app.put('/api/failure-code/update', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.update(req, res));
 app.put('/api/failure-code/status', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.setStatus(req, res));
+
+// ---- ปฏิทินวันทำงาน (B5) — read: any signed-in user · write: calendar.company (ADMIN) ----
+app.get('/api/calendar/month', authGuard, (req, res) => calendarController.month(req, res));
+app.get('/api/calendar/weekly', authGuard, (req, res) => calendarController.weeklyList(req, res));
+app.put('/api/calendar/weekly', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.weeklySave(req, res));
+app.delete('/api/calendar/weekly/:id', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.weeklyRemove(req, res));
+app.post('/api/calendar/weekly/copy', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.weeklyCopy(req, res));
+app.get('/api/calendar/holiday', authGuard, (req, res) => calendarController.holidayList(req, res));
+app.get('/api/calendar/holiday/export', authGuard, (req, res) => calendarController.holidayExport(req, res));
+app.post('/api/calendar/holiday/import', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.holidayImport(req, res));
+app.post('/api/calendar/holiday', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.holidayCreate(req, res));
+app.put('/api/calendar/holiday', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.holidayUpdate(req, res));
+app.delete('/api/calendar/holiday/:id', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.holidayRemove(req, res));
 
 // ---- AuditLogController (generic audit trail — see utils/auditLog.js) --------
 // requireAnyPermission demo: allow either the dedicated audit.view or a manage role to read
