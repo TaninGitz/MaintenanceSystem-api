@@ -1,4 +1,5 @@
 const prisma = require('../utils/prismaClient');
+const { bangkokDayRange } = require('../utils/dateRange');
 
 // Read side of the audit trail. Writes go through utils/auditLog.js from each controller.
 // Gate the route with requirePermission('audit.view') (seeded in prisma/seed.js).
@@ -7,13 +8,14 @@ module.exports = {
     list: async (req, res) => {
         try {
             const { entityType, entityId, actorId, dateFrom, dateTo } = req.query;
+            // dateFrom/dateTo = whole Bangkok days (utils/dateRange)
+            const range = bangkokDayRange(dateFrom, dateTo);
+            if (!range.ok) return res.status(400).send({ message: range.message });
             const where = {
                 ...(entityType ? { entityType } : {}),
                 ...(entityId ? { entityId: Number(entityId) } : {}),
                 ...(actorId ? { actorId: Number(actorId) } : {}),
-                ...((dateFrom || dateTo)
-                    ? { createdAt: { ...(dateFrom ? { gte: new Date(dateFrom) } : {}), ...(dateTo ? { lte: new Date(dateTo) } : {}) } }
-                    : {}),
+                ...(range.value ? { createdAt: range.value } : {}),
             };
 
             const page = Math.max(1, Number(req.query.page) || 1);
