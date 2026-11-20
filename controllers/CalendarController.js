@@ -3,10 +3,11 @@ const { logAudit } = require('../utils/auditLog');
 const { sendExcel, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
 const { dayStatus, weeklyFor, validateHoliday, validateWeekly, parseHolidayRows } = require('../utils/workCalendar');
 const { loadCalendar, toDateStr, toDbDate } = require('../utils/calendarData');
+const { recomputeRange } = require('../utils/repairDowntime');
 
 // ปฏิทินวันทำงาน (B5, spec §5.4). Write = calendar.company (ADMIN); read = any signed-in user.
-// Rules live in utils/workCalendar. Every write is audited — editing a past day must later
-// trigger a downtimeNetMin recompute of affected repair requests (B6, RepairRequest not yet).
+// Rules live in utils/workCalendar. Every write is audited AND, in the same transaction,
+// recomputes downtimeNetMin of repair requests whose span touches the changed days (B6).
 const STALE = 'ข้อมูลนี้ถูกแก้ไขโดยผู้อื่นแล้ว กรุณาโหลดใหม่';
 const DUP_HOLIDAY = 'วันที่นี้มีวันหยุดอยู่แล้ว';
 const LINE_SELECT = { select: { id: true, code: true, name: true, status: true } };
@@ -17,6 +18,7 @@ const yearOf = (raw) => {
 };
 const shapeWeekly = (r) => ({ ...r, weekdays: r.weekdays === '' ? [] : r.weekdays.split(',').map(Number) });
 const shapeHoliday = (h) => ({ ...h, date: toDateStr(h.date) });
+const yearRange = (year, actorId, reason) => ({ from: `${year}-01-01`, to: `${year}-12-31`, actorId, reason });
 const yearHolidays = (year) =>
     prisma.companyHoliday.findMany({
         where: { status: 'use', date: { gte: toDbDate(`${year}-01-01`), lte: toDbDate(`${year}-12-31`) } },
@@ -78,6 +80,7 @@ module.exports = {
                     const created = await tx.weeklyOffDay.create({ data: { year, lineId, weekdays } });
                     await logAudit(tx, { entityType: 'WeeklyOffDay', entityId: created.id, action: 'create', actorId: req.user?.sub, after: created });
                 }
+                await recomputeRange(tx, yearRange(year, req.user?.sub, `วันหยุดประจำสัปดาห์ปี ${year}`));
             });
             return res.send({ message: 'success' });
         } catch (e) {
@@ -96,6 +99,7 @@ module.exports = {
             await prisma.$transaction(async (tx) => {
                 await tx.weeklyOffDay.delete({ where: { id } });
                 await logAudit(tx, { entityType: 'WeeklyOffDay', entityId: id, action: 'delete', actorId: req.user?.sub, changes: { year: row.year, lineId: row.lineId, weekdays: { from: row.weekdays, to: null } } });
+                await recomputeRange(tx, yearRange(row.year, req.user?.sub, `วันหยุดประจำสัปดาห์ปี ${row.year}`));
             });
             return res.send({ message: 'success' });
         } catch (e) {
@@ -119,6 +123,7 @@ module.exports = {
                     const created = await tx.weeklyOffDay.create({ data: { year: toYear, lineId: r.lineId, weekdays: r.weekdays } });
                     await logAudit(tx, { entityType: 'WeeklyOffDay', entityId: created.id, action: 'create', actorId: req.user?.sub, after: { ...created, copiedFrom: fromYear } });
                 }
+                if (src.length) await recomputeRange(tx, yearRange(toYear, req.user?.sub, `คัดลอกวันหยุดประจำสัปดาห์ไปปี ${toYear}`));
                 return src.length;
             });
             if (copied === null) return res.status(400).send({ message: `ปี ${toYear} ตั้งวันหยุดประจำสัปดาห์ไว้แล้ว` });
@@ -145,8 +150,13 @@ module.exports = {
         try {
             const input = validateHoliday(req.body);
             if (!input.ok) return res.status(400).send({ message: input.message });
-            const created = await prisma.companyHoliday.create({ data: { date: toDbDate(input.value.date), name: input.value.name } });
-            await logAudit(prisma, { entityType: 'CompanyHoliday', entityId: created.id, action: 'create', actorId: req.user?.sub, after: shapeHoliday(created) });
+            const { date, name } = input.value;
+            const created = await prisma.$transaction(async (tx) => {
+                const c = await tx.companyHoliday.create({ data: { date: toDbDate(date), name } });
+                await logAudit(tx, { entityType: 'CompanyHoliday', entityId: c.id, action: 'create', actorId: req.user?.sub, after: shapeHoliday(c) });
+                await recomputeRange(tx, { from: date, to: date, actorId: req.user?.sub, reason: `เพิ่มวันหยุด ${date}` });
+                return c;
+            });
             return res.send({ message: 'success', result: { id: created.id } });
         } catch (e) {
             if (e.code === 'P2002') return res.status(400).send({ message: DUP_HOLIDAY });
@@ -163,13 +173,21 @@ module.exports = {
             const { updatedAt } = req.body;
 
             const before = await prisma.companyHoliday.findFirst({ where: { id, status: 'use' } });
-            const result = await prisma.companyHoliday.updateMany({
-                where: { id, status: 'use', ...(updatedAt ? { updatedAt: new Date(updatedAt) } : {}) },
-                data: { date: toDbDate(input.value.date), name: input.value.name },
+            const ok = await prisma.$transaction(async (tx) => {
+                const result = await tx.companyHoliday.updateMany({
+                    where: { id, status: 'use', ...(updatedAt ? { updatedAt: new Date(updatedAt) } : {}) },
+                    data: { date: toDbDate(input.value.date), name: input.value.name },
+                });
+                if (result.count === 0) return false;
+                const after = await tx.companyHoliday.findUnique({ where: { id } });
+                await logAudit(tx, { entityType: 'CompanyHoliday', entityId: id, action: 'update', actorId: req.user?.sub, before: shapeHoliday(before), after: shapeHoliday(after) });
+                // both the old and the new day changed status
+                for (const d of new Set([toDateStr(before.date), input.value.date])) {
+                    await recomputeRange(tx, { from: d, to: d, actorId: req.user?.sub, reason: `แก้วันหยุด ${d}` });
+                }
+                return true;
             });
-            if (result.count === 0) return res.status(409).send({ message: STALE });
-            const after = await prisma.companyHoliday.findUnique({ where: { id } });
-            await logAudit(prisma, { entityType: 'CompanyHoliday', entityId: id, action: 'update', actorId: req.user?.sub, before: shapeHoliday(before), after: shapeHoliday(after) });
+            if (!ok) return res.status(409).send({ message: STALE });
             return res.send({ message: 'success' });
         } catch (e) {
             if (e.code === 'P2002') return res.status(400).send({ message: DUP_HOLIDAY });
@@ -181,9 +199,15 @@ module.exports = {
         try {
             const id = parseInt(req.params.id);
             const row = await prisma.companyHoliday.findFirst({ where: { id, status: 'use' } });
-            const result = await prisma.companyHoliday.updateMany({ where: { id, status: 'use' }, data: { status: 'delete' } });
-            if (result.count === 0) return res.status(404).send({ message: 'ไม่พบวันหยุดนี้ หรือถูกลบไปแล้ว' });
-            await logAudit(prisma, { entityType: 'CompanyHoliday', entityId: id, action: 'delete', actorId: req.user?.sub, changes: { date: toDateStr(row.date), name: row.name, status: { from: 'use', to: 'delete' } } });
+            const ok = await prisma.$transaction(async (tx) => {
+                const result = await tx.companyHoliday.updateMany({ where: { id, status: 'use' }, data: { status: 'delete' } });
+                if (result.count === 0) return false;
+                const d = toDateStr(row.date);
+                await logAudit(tx, { entityType: 'CompanyHoliday', entityId: id, action: 'delete', actorId: req.user?.sub, changes: { date: d, name: row.name, status: { from: 'use', to: 'delete' } } });
+                await recomputeRange(tx, { from: d, to: d, actorId: req.user?.sub, reason: `ลบวันหยุด ${d}` });
+                return true;
+            });
+            if (!ok) return res.status(404).send({ message: 'ไม่พบวันหยุดนี้ หรือถูกลบไปแล้ว' });
             return res.send({ message: 'success' });
         } catch (e) {
             return res.status(500).send({ message: e.message });
@@ -235,6 +259,10 @@ module.exports = {
                 for (const r of fresh) {
                     const created = await tx.companyHoliday.create({ data: { date: toDbDate(r.date), name: r.name } });
                     await logAudit(tx, { entityType: 'CompanyHoliday', entityId: created.id, action: 'create', actorId: req.user?.sub, after: { ...shapeHoliday(created), source: 'import' } });
+                }
+                if (fresh.length) {
+                    const dates = fresh.map((r) => r.date).sort();
+                    await recomputeRange(tx, { from: dates[0], to: dates[dates.length - 1], actorId: req.user?.sub, reason: 'นำเข้าวันหยุด' });
                 }
             });
             return res.send({ created: fresh.length, updated: 0, skipped: rows.length - fresh.length });

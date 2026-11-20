@@ -18,6 +18,7 @@ const machineController = require('./controllers/MachineController');
 const componentTypeController = require('./controllers/ComponentTypeController');
 const failureCodeController = require('./controllers/FailureCodeController');
 const calendarController = require('./controllers/CalendarController');
+const repairController = require('./controllers/RepairController');
 const componentController = require('./controllers/ComponentController');
 const auditLogController = require('./controllers/AuditLogController');
 
@@ -95,6 +96,16 @@ app.post('/api/calendar/holiday/import', authGuard, requirePermission('calendar.
 app.post('/api/calendar/holiday', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.holidayCreate(req, res));
 app.put('/api/calendar/holiday', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.holidayUpdate(req, res));
 app.delete('/api/calendar/holiday/:id', authGuard, requirePermission('calendar.company'), (req, res) => calendarController.holidayRemove(req, res));
+
+// ---- ใบแจ้งซ่อม (B6) — per-action rules in utils/repairFlow.allowedActions (checked in the
+// controller, so routes only need authGuard; create needs repair.create) ---------------------
+app.get('/api/repair/list', authGuard, (req, res) => repairController.list(req, res));
+app.get('/api/repair/technicians', authGuard, requirePermission('repair.assign'), (req, res) => repairController.technicians(req, res));
+app.get('/api/repair/attachment/:id', authGuard, (req, res) => repairController.attachment(req, res));
+app.post('/api/repair/create', authGuard, requirePermission('repair.create'), (req, res) => repairController.create(req, res));
+app.get('/api/repair/:id', authGuard, (req, res) => repairController.get(req, res));
+app.post('/api/repair/:id/action', authGuard, (req, res) => repairController.action(req, res));
+app.post('/api/repair/:id/attachment', authGuard, (req, res) => repairController.upload(req, res));
 
 // ---- AuditLogController (generic audit trail — see utils/auditLog.js) --------
 // requireAnyPermission demo: allow either the dedicated audit.view or a manage role to read

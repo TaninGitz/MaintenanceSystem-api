@@ -1,0 +1,153 @@
+// Repair request workflow rules (B6, spec §6–§8). Pure — the API guards every action with
+// allowedActions() and sends the list to the UI, so the buttons and the server agree.
+//
+// request = { status, reportedById, departmentId, primaryTechId }   (departmentId = the
+//            reporter's department at report time — whose REQUESTER_LEAD confirms/reworks)
+// actor   = { id, departmentId, permissions: string[] | Set }        (req.user → actorOf)
+const P = require('./repairPolicy');
+
+const ACTION_TARGET = {
+    claim: { from: ['OPEN'], to: 'ASSIGNED' }, // first technician to take it = primary
+    assign: { from: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'ON_HOLD', 'REWORK'], to: null }, // OPEN → ASSIGNED, else only the primary changes
+    start: { from: ['ASSIGNED', 'REWORK'], to: 'IN_PROGRESS' },
+    hold: { from: ['IN_PROGRESS'], to: 'ON_HOLD' },
+    resume: { from: ['ON_HOLD'], to: 'IN_PROGRESS' },
+    done: { from: ['IN_PROGRESS'], to: 'DONE' },
+    confirm: { from: ['DONE'], to: 'CLOSED' },
+    rework: { from: ['DONE'], to: 'REWORK' },
+    cancel: { from: ['OPEN', 'ASSIGNED'], to: 'CANCELLED' },
+    editDone: { from: ['DONE', 'REWORK', 'CLOSED'], to: null }, // fix repair data afterwards (audited)
+    priority: { from: P.ACTIVE_STATUSES, to: null },
+};
+
+const has = (actor, code) => (actor.permissions instanceof Set ? actor.permissions.has(code) : (actor.permissions ?? []).includes(code));
+const sameDept = (r, actor) => actor.departmentId != null && actor.departmentId === r.departmentId;
+
+// Who may do what (spec §6.2). Until B7 adds helpers, "ช่างที่อยู่ในงาน" = the primary.
+const RULES = {
+    claim: (r, a) => has(a, 'repair.work'),
+    assign: (r, a) => has(a, 'repair.assign'),
+    start: (r, a) => has(a, 'repair.work') && r.primaryTechId === a.id,
+    hold: (r, a) => has(a, 'repair.work') && r.primaryTechId === a.id,
+    resume: (r, a) => has(a, 'repair.work') && r.primaryTechId === a.id,
+    done: (r, a) => has(a, 'repair.work') && r.primaryTechId === a.id,
+    confirm: (r, a) => has(a, 'repair.confirm') && sameDept(r, a),
+    rework: (r, a) => has(a, 'repair.confirm') && sameDept(r, a),
+    cancel: (r, a) =>
+        has(a, 'repair.cancel.any') ||
+        (has(a, 'repair.cancel.dept') && sameDept(r, a)) ||
+        (has(a, 'repair.cancel.own') && r.reportedById === a.id),
+    editDone: (r, a) => has(a, 'repair.edit_done'),
+    priority: (r, a) => has(a, 'repair.priority'),
+};
+
+function allowedActions(request, actor) {
+    return Object.keys(ACTION_TARGET).filter((k) => ACTION_TARGET[k].from.includes(request.status) && RULES[k](request, actor));
+}
+
+function canView(request, actor) {
+    return has(actor, 'repair.view.all') || (has(actor, 'repair.view.dept') && sameDept(request, actor)) || request.reportedById === actor.id;
+}
+
+const PRIORITY_BY_IMPACT = { LINE_STOP: 'URGENT', QUALITY: 'HIGH', ABNORMAL: 'NORMAL' };
+const defaultPriority = (impact) => PRIORITY_BY_IMPACT[impact];
+
+// Bangkok (+07:00) year-month of an instant → 'YYMM'.
+function yymmOf(date) {
+    const local = new Date(date.getTime() + 7 * 3600 * 1000).toISOString();
+    return local.slice(2, 4) + local.slice(5, 7);
+}
+const requestCode = (yymm, n) => `MR-${yymm}-${String(n).padStart(4, '0')}`;
+
+function validateStoppedAt(raw, { now, prevDoneAt = null }) {
+    const t = raw instanceof Date ? raw : typeof raw === 'string' ? new Date(raw) : new Date(NaN);
+    if (Number.isNaN(t.getTime())) return { ok: false, message: 'เวลาเครื่องหยุดไม่ถูกต้อง' };
+    if (t.getTime() > now.getTime() + P.CLOCK_SKEW_MS) return { ok: false, message: 'เวลาเครื่องหยุดต้องไม่เป็นเวลาในอนาคต' };
+    const value = t.getTime() > now.getTime() ? new Date(now) : t;
+    if (now.getTime() - value.getTime() > P.STOPPED_AT_MAX_BACK_HOURS * 3600 * 1000) {
+        return { ok: false, message: `เวลาเครื่องหยุดย้อนได้ไม่เกิน ${P.STOPPED_AT_MAX_BACK_HOURS} ชม.` };
+    }
+    if (prevDoneAt && value.getTime() < prevDoneAt.getTime()) {
+        const hhmm = new Date(prevDoneAt.getTime() + 7 * 3600 * 1000).toISOString().slice(11, 16);
+        return { ok: false, message: `ห้ามก่อนเวลาซ่อมเสร็จของใบก่อนหน้าบนเครื่องนี้ (${hhmm} น.)` };
+    }
+    return { ok: true, value };
+}
+
+const posInt = (v) => {
+    const n = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v;
+    return Number.isInteger(n) && n > 0 ? n : null;
+};
+const text = (v) => (typeof v === 'string' ? v.trim() : '');
+
+// code OR "อื่นๆ" free text; the code wins when both are sent.
+function codeOrOther(body, codeKey, otherKey, label) {
+    const code = posInt(body?.[codeKey]);
+    if (code) return { ok: true, value: { [codeKey]: code, [otherKey]: null } };
+    const other = text(body?.[otherKey]);
+    if (!other) return { ok: false, message: `กรุณาเลือก${label} หรือพิมพ์ในช่องอื่นๆ` };
+    if (other.length > P.TEXT_OTHER_MAX) return { ok: false, message: `${label}ต้องไม่เกิน ${P.TEXT_OTHER_MAX} ตัวอักษร` };
+    return { ok: true, value: { [codeKey]: null, [otherKey]: other } };
+}
+
+function longText(v, label) {
+    const s = text(v);
+    if (s.length > P.TEXT_LONG_MAX) return { ok: false, message: `${label}ต้องไม่เกิน ${P.TEXT_LONG_MAX} ตัวอักษร` };
+    return { ok: true, value: s || null };
+}
+
+// stoppedAt is passed through raw — check it with validateStoppedAt (needs now + DB data).
+function validateReport(body) {
+    const machineId = posInt(body?.machineId);
+    if (!machineId) return { ok: false, message: 'กรุณาเลือกเครื่องจักร' };
+    if (!P.IMPACTS.includes(body.impact)) return { ok: false, message: 'กรุณาเลือกผลกระทบ' };
+    const symptom = codeOrOther(body, 'symptomCodeId', 'symptomOther', 'อาการ');
+    if (!symptom.ok) return symptom;
+    const detail = longText(body.detail, 'รายละเอียด');
+    if (!detail.ok) return detail;
+    return {
+        ok: true,
+        value: {
+            machineId,
+            impact: body.impact,
+            priority: defaultPriority(body.impact),
+            stoppedAt: body.stoppedAt,
+            ...symptom.value,
+            reportedComponentId: posInt(body.reportedComponentId),
+            detail: detail.value,
+        },
+    };
+}
+
+function validateDone(body) {
+    const actualComponentId = posInt(body?.actualComponentId);
+    if (!actualComponentId) return { ok: false, message: 'กรุณาเลือกจุดเสียจริง' };
+    const cause = codeOrOther(body, 'causeCodeId', 'causeOther', 'สาเหตุ');
+    if (!cause.ok) return cause;
+    const action = codeOrOther(body, 'actionCodeId', 'actionOther', 'การแก้ไข');
+    if (!action.ok) return action;
+    const prevention = longText(body.prevention, 'มาตรการป้องกัน');
+    if (!prevention.ok) return prevention;
+    return { ok: true, value: { actualComponentId, ...cause.value, ...action.value, prevention: prevention.value } };
+}
+
+// Required reason (cancel / hold / rework).
+function validateReason(v, label) {
+    const s = text(v);
+    if (!s) return { ok: false, message: `กรุณาระบุ${label}` };
+    if (s.length > P.TEXT_LONG_MAX) return { ok: false, message: `${label}ต้องไม่เกิน ${P.TEXT_LONG_MAX} ตัวอักษร` };
+    return { ok: true, value: s };
+}
+
+module.exports = {
+    ACTION_TARGET,
+    allowedActions,
+    canView,
+    defaultPriority,
+    yymmOf,
+    requestCode,
+    validateStoppedAt,
+    validateReport,
+    validateDone,
+    validateReason,
+};

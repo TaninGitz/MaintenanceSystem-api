@@ -1,0 +1,382 @@
+const prisma = require('../utils/prismaClient');
+const { logAudit } = require('../utils/auditLog');
+const { savePhoto, getFullPath } = require('../utils/storageProvider');
+const P = require('../utils/repairPolicy');
+const { allowedActions, canView, validateStoppedAt, validateReport, validateDone, validateReason } = require('../utils/repairFlow');
+const { nextCode } = require('../utils/repairCode');
+const { computeDowntime } = require('../utils/repairDowntime');
+
+// ใบแจ้งซ่อม (B6, spec §6–§8). Every action is guarded by repairFlow.allowedActions (the same
+// list the UI gets), every status change is a conditional update (WHERE status = <from>) +
+// a RepairStatusLog row in one transaction — double clicks / two people at once → 409.
+const STALE = 'ใบนี้ถูกเปลี่ยนสถานะโดยผู้อื่นแล้ว กรุณาโหลดใหม่';
+const NOT_FOUND = 'ไม่พบใบแจ้งซ่อม';
+const FORBIDDEN = 'ไม่มีสิทธิ์ทำรายการนี้ในสถานะนี้';
+
+class HttpError extends Error {
+    constructor(status, message, extra = {}) {
+        super(message);
+        this.status = status;
+        this.extra = extra;
+    }
+}
+
+const actorOf = (req) => ({ id: req.user.sub, departmentId: req.user.departmentId ?? null, permissions: req.user.permissions ?? [] });
+const NAME = { select: { id: true, name: true, employeeCode: true } };
+const CODE = { select: { id: true, group: true, code: true, name: true, status: true } };
+const COMP = { select: { id: true, name: true, status: true, componentTypeId: true } };
+const LIST_INCLUDE = {
+    machine: { select: { id: true, code: true, name: true } },
+    line: { select: { id: true, code: true, name: true, status: true } },
+    reportedBy: NAME,
+    symptomCode: CODE,
+    assignments: { where: { role: 'PRIMARY', leftAt: null }, include: { user: NAME } },
+};
+const DETAIL_INCLUDE = {
+    ...LIST_INCLUDE,
+    department: { select: { id: true, code: true, name: true, status: true } },
+    closedBy: NAME,
+    causeCode: CODE,
+    actionCode: CODE,
+    reportedComponent: COMP,
+    actualComponent: COMP,
+    statusLogs: { orderBy: { id: 'asc' }, include: { actor: NAME } },
+    attachments: { orderBy: { id: 'asc' }, select: { id: true, stage: true, createdAt: true, uploadedById: true } },
+};
+
+// API shape: primaryTech instead of the assignments array (B7 will add helpers).
+function shape({ assignments, ...r }) {
+    const primary = assignments?.[0]?.user ?? null;
+    return { ...r, primaryTech: primary, primaryTechId: primary?.id ?? null };
+}
+
+// Visibility as a Prisma where (mirrors repairFlow.canView).
+function scopeWhere(actor) {
+    const perms = actor.permissions;
+    if (perms.includes('repair.view.all')) return {};
+    const or = [{ reportedById: actor.id }];
+    if (perms.includes('repair.view.dept') && actor.departmentId != null) or.push({ departmentId: actor.departmentId });
+    return { OR: or };
+}
+
+async function loadForAction(client, id, actor) {
+    const r = await client.repairRequest.findUnique({ where: { id }, include: LIST_INCLUDE });
+    if (!r) throw new HttpError(404, NOT_FOUND);
+    const s = shape(r);
+    if (!canView(s, actor)) throw new HttpError(404, NOT_FOUND);
+    return s;
+}
+
+async function activeCode(client, id, group) {
+    if (!id) return true;
+    return !!(await client.failureCode.findFirst({ where: { id, group, status: 'use' }, select: { id: true } }));
+}
+async function activeComponentOf(client, id, machineId) {
+    if (!id) return true;
+    return !!(await client.component.findFirst({ where: { id, machineId, status: 'use' }, select: { id: true } }));
+}
+
+// Conditional status change + log row. Throws 409 if someone else moved it first.
+async function move(tx, r, to, actorId, { data = {}, note = null } = {}) {
+    const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: r.status }, data: { status: to, ...data } });
+    if (res.count === 0) throw new HttpError(409, STALE);
+    await tx.repairStatusLog.create({ data: { requestId: r.id, fromStatus: r.status, toStatus: to, actorId, note } });
+}
+
+async function closePrimary(tx, requestId, at) {
+    await tx.assignment.updateMany({ where: { requestId, role: 'PRIMARY', leftAt: null }, data: { leftAt: at } });
+}
+
+async function validateDoneInput(client, r, body) {
+    const input = validateDone(body);
+    if (!input.ok) throw new HttpError(400, input.message);
+    const v = input.value;
+    if (!(await activeComponentOf(client, v.actualComponentId, r.machineId))) throw new HttpError(400, 'จุดเสียจริงต้องเป็น Component ของเครื่องนี้ที่ใช้งานอยู่');
+    if (!(await activeCode(client, v.causeCodeId, 'CAUSE'))) throw new HttpError(400, 'ไม่พบรหัสสาเหตุ หรือถูกปิดใช้งาน');
+    if (!(await activeCode(client, v.actionCodeId, 'ACTION'))) throw new HttpError(400, 'ไม่พบรหัสการแก้ไข หรือถูกปิดใช้งาน');
+    return v;
+}
+
+// One handler per action — r = current request (shaped), a = actor, now = this request's clock.
+const ACTIONS = {
+    claim: (tx, r, a, body, now) =>
+        move(tx, r, 'ASSIGNED', a.id, { data: { firstAssignedAt: now } }).then(() =>
+            tx.assignment.create({ data: { requestId: r.id, userId: a.id, role: 'PRIMARY', assignedById: a.id, joinedAt: now } })
+        ),
+
+    assign: async (tx, r, a, body, now) => {
+        const techId = parseInt(body.techId);
+        if (!techId) throw new HttpError(400, 'กรุณาเลือกช่าง');
+        if (techId === r.primaryTechId) throw new HttpError(400, 'ช่างคนนี้เป็นช่างหลักอยู่แล้ว');
+        const tech = await tx.user.findFirst({ where: { id: techId, status: 'use', roles: { some: { role: { status: 'use', permissions: { some: { permission: { code: 'repair.work' } } } } } } }, select: { id: true, name: true } });
+        if (!tech) throw new HttpError(400, 'ไม่พบช่าง หรือผู้ใช้นี้ไม่ใช่ช่าง');
+        if (r.status === 'OPEN') {
+            await move(tx, r, 'ASSIGNED', a.id, { data: { firstAssignedAt: now }, note: `มอบหมายให้ ${tech.name}` });
+        } else {
+            // primary change without a status change: lock the row on its current status
+            const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: r.status }, data: { status: r.status } });
+            if (res.count === 0) throw new HttpError(409, STALE);
+            await closePrimary(tx, r.id, now);
+            await logAudit(tx, { entityType: 'RepairRequest', entityId: r.id, action: 'update', actorId: a.id, changes: { primaryTech: { from: r.primaryTech?.name ?? null, to: tech.name } } });
+        }
+        await tx.assignment.create({ data: { requestId: r.id, userId: tech.id, role: 'PRIMARY', assignedById: a.id, joinedAt: now } });
+    },
+
+    start: (tx, r, a) => move(tx, r, 'IN_PROGRESS', a.id),
+
+    hold: async (tx, r, a, body) => {
+        const reason = validateReason(body.reason, 'เหตุผลที่รอ / อะไหล่ที่รอ');
+        if (!reason.ok) throw new HttpError(400, reason.message);
+        await move(tx, r, 'ON_HOLD', a.id, { data: { holdReason: reason.value }, note: reason.value });
+    },
+
+    resume: (tx, r, a) => move(tx, r, 'IN_PROGRESS', a.id, { data: { holdReason: null } }),
+
+    done: async (tx, r, a, body, now) => {
+        const v = await validateDoneInput(tx, r, body);
+        const { netMin } = await computeDowntime(tx, { ...r, lastDoneAt: now });
+        await move(tx, r, 'DONE', a.id, { data: { ...v, lastDoneAt: now, downtimeNetMin: netMin } });
+    },
+
+    confirm: (tx, r, a, body, now) => move(tx, r, 'CLOSED', a.id, { data: { closedAt: now, closedById: a.id } }),
+
+    rework: async (tx, r, a, body) => {
+        const reason = validateReason(body.reason, 'เหตุผลที่ตีกลับ');
+        if (!reason.ok) throw new HttpError(400, reason.message);
+        await move(tx, r, 'REWORK', a.id, { data: { reworkCount: { increment: 1 } }, note: reason.value });
+    },
+
+    cancel: async (tx, r, a, body, now) => {
+        const reason = validateReason(body.reason, 'เหตุผลที่ยกเลิก');
+        if (!reason.ok) throw new HttpError(400, reason.message);
+        await move(tx, r, 'CANCELLED', a.id, { note: reason.value });
+        await closePrimary(tx, r.id, now);
+    },
+
+    priority: async (tx, r, a, body) => {
+        if (!P.PRIORITIES.includes(body.priority)) throw new HttpError(400, 'Priority ไม่ถูกต้อง');
+        if (body.priority === r.priority) return;
+        const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: { in: P.ACTIVE_STATUSES } }, data: { priority: body.priority } });
+        if (res.count === 0) throw new HttpError(409, STALE);
+        await logAudit(tx, { entityType: 'RepairRequest', entityId: r.id, action: 'update', actorId: a.id, changes: { priority: { from: r.priority, to: body.priority } } });
+    },
+
+    // Fix repair data after DONE (spec §6.2: Leader/Supervisor, always audited). Optimistic lock.
+    editDone: async (tx, r, a, body) => {
+        const v = await validateDoneInput(tx, r, body);
+        const fields = Object.keys(v);
+        const before = Object.fromEntries(fields.map((k) => [k, r[k] ?? null]));
+        const res = await tx.repairRequest.updateMany({
+            where: { id: r.id, status: { in: ['DONE', 'REWORK', 'CLOSED'] }, ...(body.updatedAt ? { updatedAt: new Date(body.updatedAt) } : {}) },
+            data: v,
+        });
+        if (res.count === 0) throw new HttpError(409, 'ข้อมูลนี้ถูกแก้ไขโดยผู้อื่นแล้ว กรุณาโหลดใหม่');
+        await logAudit(tx, { entityType: 'RepairRequest', entityId: r.id, action: 'update', actorId: a.id, before, after: v });
+    },
+};
+
+function fail(res, e) {
+    if (e instanceof HttpError) return res.status(e.status).send({ message: e.message, ...e.extra });
+    return res.status(500).send({ message: e.message });
+}
+
+module.exports = {
+    // ?status=A,B &lineId= &mine=1 (reported by me or I'm the primary) &q= code/machine &page=
+    list: async (req, res) => {
+        try {
+            const actor = actorOf(req);
+            const statuses = String(req.query.status ?? '').split(',').filter((s) => P.STATUSES.includes(s));
+            const lineId = parseInt(req.query.lineId);
+            const q = String(req.query.q ?? '').trim();
+            const page = Math.max(0, parseInt(req.query.page) || 0);
+            const where = {
+                AND: [
+                    scopeWhere(actor),
+                    statuses.length ? { status: { in: statuses } } : {},
+                    lineId ? { lineId } : {},
+                    req.query.mine === '1' ? { OR: [{ reportedById: actor.id }, { assignments: { some: { userId: actor.id, leftAt: null } } }] } : {},
+                    q ? { OR: [{ code: { contains: q } }, { machine: { code: { contains: q } } }, { machine: { name: { contains: q } } }] } : {},
+                ],
+            };
+            const [total, rows] = await Promise.all([
+                prisma.repairRequest.count({ where }),
+                prisma.repairRequest.findMany({ where, include: LIST_INCLUDE, orderBy: { reportedAt: 'desc' }, take: 50, skip: page * 50 }),
+            ]);
+            return res.send({ total, results: rows.map(shape) });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    get: async (req, res) => {
+        try {
+            const actor = actorOf(req);
+            const r = await prisma.repairRequest.findUnique({ where: { id: parseInt(req.params.id) || 0 }, include: DETAIL_INCLUDE });
+            if (!r) throw new HttpError(404, NOT_FOUND);
+            const s = shape(r);
+            if (!canView(s, actor)) throw new HttpError(404, NOT_FOUND);
+            // live while open (to now), final once DONE; LINE_STOP counts as Downtime KPI (spec §15 #4).
+            // Cancelled before any repair → no downtime (it would otherwise grow forever).
+            const downtime =
+                r.status === 'CANCELLED'
+                    ? null
+                    : { ...(await computeDowntime(prisma, r)), isFinal: !!r.lastDoneAt, countsAsDowntime: r.impact === 'LINE_STOP' };
+            return res.send({ result: { ...s, downtime, allowedActions: allowedActions(s, actor) } });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // body = spec §6.3 fields + confirmDuplicate. Photos: POST /:id/attachment afterwards.
+    create: async (req, res) => {
+        try {
+            const actor = actorOf(req);
+            const input = validateReport(req.body);
+            if (!input.ok) throw new HttpError(400, input.message);
+            const v = input.value;
+            const now = new Date();
+
+            const machine = await prisma.machine.findFirst({ where: { id: v.machineId, status: 'use' }, select: { id: true, lineId: true } });
+            if (!machine) throw new HttpError(400, 'ไม่พบเครื่องจักร หรือถูกปิดใช้งาน');
+            if (!(await activeComponentOf(prisma, v.reportedComponentId, machine.id))) throw new HttpError(400, 'จุดที่เสียต้องเป็น Component ของเครื่องนี้ที่ใช้งานอยู่');
+            if (!(await activeCode(prisma, v.symptomCodeId, 'SYMPTOM'))) throw new HttpError(400, 'ไม่พบรหัสอาการ หรือถูกปิดใช้งาน');
+
+            const created = await prisma.$transaction(async (tx) => {
+                // Lock the machine row first (no-op UPDATE, no updatedAt bump) so two reports of
+                // the same machine check "open requests" one after the other (READ COMMITTED).
+                await tx.$executeRaw`UPDATE [dbo].[machines] SET [status] = [status] WHERE [id] = ${machine.id}`;
+                const open = await tx.repairRequest.findMany({
+                    where: { machineId: machine.id, status: { in: P.ACTIVE_STATUSES } },
+                    select: { id: true, code: true, status: true, impact: true, reportedAt: true, symptomOther: true, symptomCode: { select: { name: true } } },
+                    orderBy: { id: 'asc' },
+                });
+                const openStop = open.find((o) => o.impact === 'LINE_STOP');
+                if (v.impact === 'LINE_STOP' && openStop) {
+                    throw new HttpError(400, `เครื่องนี้มีใบ Line stop ค้างอยู่แล้ว (${openStop.code}) — Downtime จะซ้อนกัน`, { error: 'LINE_STOP_OPEN', openRequests: open });
+                }
+                if (open.length && req.body.confirmDuplicate !== true) {
+                    throw new HttpError(409, 'เครื่องนี้มีใบแจ้งซ่อมค้างอยู่ ต้องการแจ้งเพิ่มหรือไม่', { error: 'DUPLICATE_OPEN', openRequests: open });
+                }
+
+                let prevDoneAt = null;
+                if (v.impact === 'LINE_STOP') {
+                    const prev = await tx.repairRequest.findFirst({
+                        where: { machineId: machine.id, impact: 'LINE_STOP', lastDoneAt: { not: null } },
+                        orderBy: { lastDoneAt: 'desc' },
+                        select: { lastDoneAt: true },
+                    });
+                    prevDoneAt = prev?.lastDoneAt ?? null;
+                }
+                const st = validateStoppedAt(v.stoppedAt, { now, prevDoneAt });
+                if (!st.ok) throw new HttpError(400, st.message);
+
+                const code = await nextCode(tx, now);
+                const r = await tx.repairRequest.create({
+                    data: {
+                        code,
+                        machineId: machine.id,
+                        lineId: machine.lineId,
+                        departmentId: actor.departmentId,
+                        impact: v.impact,
+                        priority: v.priority,
+                        status: 'OPEN',
+                        stoppedAt: st.value,
+                        reportedAt: now,
+                        reportedById: actor.id,
+                        symptomCodeId: v.symptomCodeId,
+                        symptomOther: v.symptomOther,
+                        reportedComponentId: v.reportedComponentId,
+                        detail: v.detail,
+                    },
+                });
+                await tx.repairStatusLog.create({ data: { requestId: r.id, fromStatus: null, toStatus: 'OPEN', actorId: actor.id, at: now } });
+                return r;
+            });
+            return res.send({ message: 'success', result: { id: created.id, code: created.code } });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // body { action, ...action fields } — see ACTIONS.
+    action: async (req, res) => {
+        try {
+            const actor = actorOf(req);
+            const id = parseInt(req.params.id) || 0;
+            const name = req.body.action;
+            if (!ACTIONS[name]) throw new HttpError(400, 'ไม่รู้จักรายการนี้');
+            const now = new Date();
+            await prisma.$transaction(async (tx) => {
+                const r = await loadForAction(tx, id, actor);
+                if (!allowedActions(r, actor).includes(name)) throw new HttpError(403, FORBIDDEN);
+                await ACTIONS[name](tx, r, actor, req.body, now);
+            });
+            return res.send({ message: 'success' });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // Users who can work a job (assign picker).
+    technicians: async (req, res) => {
+        try {
+            const rows = await prisma.user.findMany({
+                where: { status: 'use', roles: { some: { role: { status: 'use', permissions: { some: { permission: { code: 'repair.work' } } } } } } },
+                select: { id: true, name: true, employeeCode: true },
+                orderBy: { name: 'asc' },
+            });
+            return res.send({ results: rows });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // multipart: field "photos" (1..n), ?stage=REPORT|DONE. REPORT = the reporter while the
+    // request is still OPEN/ASSIGNED; DONE = the primary technician once IN_PROGRESS/DONE.
+    upload: async (req, res) => {
+        try {
+            const actor = actorOf(req);
+            const r = await loadForAction(prisma, parseInt(req.params.id) || 0, actor);
+            const stage = req.query.stage === 'DONE' ? 'DONE' : 'REPORT';
+            const mayUpload =
+                stage === 'REPORT'
+                    ? r.reportedById === actor.id && ['OPEN', 'ASSIGNED'].includes(r.status)
+                    : r.primaryTechId === actor.id && ['IN_PROGRESS', 'DONE'].includes(r.status);
+            if (!mayUpload) throw new HttpError(403, FORBIDDEN);
+
+            const raw = req.files?.photos;
+            const files = raw ? (Array.isArray(raw) ? raw : [raw]) : [];
+            if (!files.length) throw new HttpError(400, 'กรุณาเลือกรูป');
+            const already = await prisma.attachment.count({ where: { requestId: r.id, stage } });
+            if (already + files.length > P.MAX_PHOTOS_PER_STAGE) throw new HttpError(400, `แนบรูปได้ไม่เกิน ${P.MAX_PHOTOS_PER_STAGE} รูปต่อขั้น`);
+            if (files.some((f) => !/^image\//.test(f.mimetype) || f.size > 15 * 1024 * 1024)) throw new HttpError(400, 'รองรับเฉพาะไฟล์รูป ขนาดไม่เกิน 15 MB');
+
+            const saved = [];
+            for (const f of files) {
+                let rel;
+                try {
+                    rel = await savePhoto(f.data, `repairs/${r.code.slice(3, 7)}/${r.code}`); // sharp re-encodes → rejects non-images
+                } catch {
+                    throw new HttpError(400, `อ่านรูป ${f.name} ไม่ได้`);
+                }
+                saved.push(await prisma.attachment.create({ data: { requestId: r.id, stage, path: rel, uploadedById: actor.id }, select: { id: true, stage: true } }));
+            }
+            return res.send({ message: 'success', results: saved });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // Streams a photo to whoever can see the request.
+    attachment: async (req, res) => {
+        try {
+            const actor = actorOf(req);
+            const a = await prisma.attachment.findUnique({ where: { id: parseInt(req.params.id) || 0 } });
+            if (!a) throw new HttpError(404, 'ไม่พบไฟล์');
+            await loadForAction(prisma, a.requestId, actor);
+            return res.sendFile(getFullPath(a.path), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' } });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+};

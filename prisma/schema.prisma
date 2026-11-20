@@ -63,21 +63,27 @@ model RolePermission {
 // Exactly ONE role per user (spec §3) — UserRole stays many-to-many for the template's
 // RBAC plumbing; the single-role rule is enforced where users are written (B12).
 model User {
-  id             Int             @id @default(autoincrement())
-  employeeCode   String          @unique // รหัสพนักงาน — the login id. Never reused (users are never deleted).
-  name           String
+  id                Int               @id @default(autoincrement())
+  employeeCode      String            @unique // รหัสพนักงาน — the login id. Never reused (users are never deleted).
+  name              String
   // Nullable at DB level: a system ADMIN may belong to no department. Required for every other
   // role — enforced when users are created/edited (B12), not here (avoids seed data in migrations).
-  departmentId   Int?
-  status         String          @default("use") // use, inactive (spec §4.3: never delete — deactivate)
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  department     Department?     @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  authCredential AuthCredential?
-  roles          UserRole[]
-  refreshTokens  RefreshToken[]
-  cards          EmployeeCard[]
-  loginLogs      LoginLog[]
+  departmentId      Int?
+  status            String            @default("use") // use, inactive (spec §4.3: never delete — deactivate)
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  department        Department?       @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  authCredential    AuthCredential?
+  roles             UserRole[]
+  refreshTokens     RefreshToken[]
+  cards             EmployeeCard[]
+  loginLogs         LoginLog[]
+  repairsReported   RepairRequest[]   @relation("RepairReportedBy")
+  repairsClosed     RepairRequest[]   @relation("RepairClosedBy")
+  repairStatusLogs  RepairStatusLog[]
+  assignments       Assignment[]      @relation("AssignmentUser")
+  assignmentsGiven  Assignment[]      @relation("AssignmentAssignedBy")
+  repairAttachments Attachment[]
 
   @@index([departmentId])
   @@map("users")
@@ -121,14 +127,15 @@ model LoginLog {
 
 // แผนก — scopes what REQUESTER / REQUESTER_LEAD can see (spec §3). Management screen is B3.
 model Department {
-  id        Int      @id @default(autoincrement())
-  code      String   @unique // filtered unique index (WHERE status='use') at real DB — see Role.name note
+  id        Int             @id @default(autoincrement())
+  code      String          @unique // filtered unique index (WHERE status='use') at real DB — see Role.name note
   name      String
-  status    String   @default("use") // use, delete
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  status    String          @default("use") // use, delete
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
   users     User[]
   lines     Line[]
+  repairs   RepairRequest[]
 
   @@map("departments")
 }
@@ -180,16 +187,17 @@ model RefreshToken {
 // ไลน์ผลิต (B3) — belongs to one แผนก; machines (B4) and line calendars (B5) hang off it.
 // Code is unique factory-wide ("Line A1"), not per department.
 model Line {
-  id           Int            @id @default(autoincrement())
-  code         String         @unique @db.NVarChar(20) // filtered unique index (WHERE status='use') at real DB — see Role.name note · sizes = utils/masterInput
-  name         String         @db.NVarChar(100)
+  id           Int             @id @default(autoincrement())
+  code         String          @unique @db.NVarChar(20) // filtered unique index (WHERE status='use') at real DB — see Role.name note · sizes = utils/masterInput
+  name         String          @db.NVarChar(100)
   departmentId Int
-  status       String         @default("use") @db.NVarChar(10) // use, delete
-  createdAt    DateTime       @default(now())
-  updatedAt    DateTime       @updatedAt
-  department   Department     @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  status       String          @default("use") @db.NVarChar(10) // use, delete
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  department   Department      @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   machines     Machine[]
   weeklyOff    WeeklyOffDay[]
+  repairs      RepairRequest[]
 
   @@index([departmentId])
   @@map("lines")
@@ -199,16 +207,17 @@ model Line {
 // Never deleted — repair history points at it — only deactivated, so `code` is a plain
 // unique (never reused), printed into the QR URL /r/<code>.
 model Machine {
-  id         Int         @id @default(autoincrement())
-  code       String      @unique @db.NVarChar(20) // sizes = utils/masterInput
-  name       String      @db.NVarChar(100)
-  model      String?     @db.NVarChar(100) // free text until MachineModel (Phase 2)
+  id         Int             @id @default(autoincrement())
+  code       String          @unique @db.NVarChar(20) // sizes = utils/masterInput
+  name       String          @db.NVarChar(100)
+  model      String?         @db.NVarChar(100) // free text until MachineModel (Phase 2)
   lineId     Int
-  status     String      @default("use") @db.NVarChar(10) // use, inactive
-  createdAt  DateTime    @default(now())
-  updatedAt  DateTime    @updatedAt
-  line       Line        @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  status     String          @default("use") @db.NVarChar(10) // use, inactive
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+  line       Line            @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   components Component[]
+  repairs    RepairRequest[]
 
   @@index([lineId])
   @@map("machines")
@@ -231,18 +240,20 @@ model ComponentType {
 // (utils/componentTree). Never deleted — repair history points at it — only deactivated.
 // Self-relation + multiple paths → NoAction everywhere (SQL Server).
 model Component {
-  id              Int            @id @default(autoincrement())
+  id              Int             @id @default(autoincrement())
   machineId       Int
   parentId        Int?
-  name            String         @db.NVarChar(100) // the word technicians actually use
+  name            String          @db.NVarChar(100) // the word technicians actually use
   componentTypeId Int? // group rows ("ระบบไฮดรอลิก") have no type
-  status          String         @default("use") @db.NVarChar(10) // use, inactive
-  createdAt       DateTime       @default(now())
-  updatedAt       DateTime       @updatedAt
-  machine         Machine        @relation(fields: [machineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  parent          Component?     @relation("ComponentTree", fields: [parentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  children        Component[]    @relation("ComponentTree")
-  componentType   ComponentType? @relation(fields: [componentTypeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  status          String          @default("use") @db.NVarChar(10) // use, inactive
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  machine         Machine         @relation(fields: [machineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  parent          Component?      @relation("ComponentTree", fields: [parentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  children        Component[]     @relation("ComponentTree")
+  componentType   ComponentType?  @relation(fields: [componentTypeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  repairsReported RepairRequest[] @relation("RepairReportedComponent")
+  repairsActual   RepairRequest[] @relation("RepairActualComponent")
 
   @@index([machineId])
   @@index([parentId])
@@ -261,6 +272,9 @@ model FailureCode {
   createdAt      DateTime                   @default(now())
   updatedAt      DateTime                   @updatedAt
   componentTypes ComponentTypeFailureCode[]
+  repairsSymptom RepairRequest[]            @relation("RepairSymptom")
+  repairsCause   RepairRequest[]            @relation("RepairCause")
+  repairsAction  RepairRequest[]            @relation("RepairAction")
 
   @@index([group])
   @@map("failure_codes")
@@ -304,6 +318,121 @@ model CompanyHoliday {
   updatedAt DateTime @updatedAt
 
   @@map("company_holidays")
+}
+
+// ใบแจ้งซ่อม (B6, spec §6–§8). Rules: utils/repairFlow (+ repairPolicy constants).
+// lineId / departmentId are snapshots at report time: the line's calendar drives Downtime;
+// the reporter's department decides whose REQUESTER_LEAD confirms / reworks.
+// Raw timestamps only — downtimeNetMin is a cache (recomputed when the calendar changes).
+model RepairRequest {
+  id                  Int               @id @default(autoincrement())
+  code                String            @unique @db.NVarChar(20) // MR-YYMM-NNNN (utils/repairCode)
+  machineId           Int
+  lineId              Int
+  departmentId        Int?
+  impact              String            @db.NVarChar(20) // LINE_STOP, ABNORMAL, QUALITY
+  priority            String            @db.NVarChar(10) // NORMAL, HIGH, URGENT
+  status              String            @db.NVarChar(20) // repairPolicy.STATUSES
+  stoppedAt           DateTime
+  reportedAt          DateTime          @default(now())
+  reportedById        Int
+  symptomCodeId       Int?
+  symptomOther        String?           @db.NVarChar(200)
+  reportedComponentId Int?
+  detail              String?           @db.NVarChar(1000)
+  actualComponentId   Int?
+  causeCodeId         Int?
+  causeOther          String?           @db.NVarChar(200)
+  actionCodeId        Int?
+  actionOther         String?           @db.NVarChar(200)
+  prevention          String?           @db.NVarChar(1000)
+  holdReason          String?           @db.NVarChar(1000)
+  firstAssignedAt     DateTime? // Response time
+  lastDoneAt          DateTime? // Downtime end (latest DONE)
+  downtimeNetMin      Int? // cache — utils/repairDowntime
+  closedAt            DateTime?
+  closedById          Int?
+  autoClosed          Boolean           @default(false)
+  reworkCount         Int               @default(0)
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  machine             Machine           @relation(fields: [machineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  line                Line              @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  department          Department?       @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  reportedBy          User              @relation("RepairReportedBy", fields: [reportedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  closedBy            User?             @relation("RepairClosedBy", fields: [closedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  symptomCode         FailureCode?      @relation("RepairSymptom", fields: [symptomCodeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  causeCode           FailureCode?      @relation("RepairCause", fields: [causeCodeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  actionCode          FailureCode?      @relation("RepairAction", fields: [actionCodeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  reportedComponent   Component?        @relation("RepairReportedComponent", fields: [reportedComponentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  actualComponent     Component?        @relation("RepairActualComponent", fields: [actualComponentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  statusLogs          RepairStatusLog[]
+  assignments         Assignment[]
+  attachments         Attachment[]
+
+  @@index([machineId, status])
+  @@index([status])
+  @@index([departmentId])
+  @@index([reportedAt])
+  @@map("repair_requests")
+}
+
+// Every status change (spec §6.2) — never just overwrite RepairRequest.status.
+model RepairStatusLog {
+  id         Int           @id @default(autoincrement())
+  requestId  Int
+  fromStatus String?       @db.NVarChar(20) // null = created
+  toStatus   String        @db.NVarChar(20)
+  actorId    Int? // null = system (auto-close, B10)
+  at         DateTime      @default(now())
+  note       String?       @db.NVarChar(1000)
+  request    RepairRequest @relation(fields: [requestId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  actor      User?         @relation(fields: [actorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([requestId])
+  @@map("repair_status_logs")
+}
+
+// Who works the job (spec §7). B6 uses PRIMARY only; B7 adds HELPER, transfer, WorkLog.
+// Current primary = role PRIMARY and leftAt null.
+model Assignment {
+  id           Int           @id @default(autoincrement())
+  requestId    Int
+  userId       Int
+  role         String        @db.NVarChar(10) // PRIMARY, HELPER
+  assignedById Int?
+  joinedAt     DateTime      @default(now())
+  leftAt       DateTime?
+  request      RepairRequest @relation(fields: [requestId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  user         User          @relation("AssignmentUser", fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  assignedBy   User?         @relation("AssignmentAssignedBy", fields: [assignedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([requestId])
+  @@index([userId])
+  @@map("assignments")
+}
+
+// Photos (B6: images only). path is RELATIVE to UPLOAD_ROOT (utils/storageProvider).
+model Attachment {
+  id           Int           @id @default(autoincrement())
+  requestId    Int
+  stage        String        @db.NVarChar(10) // REPORT, DONE
+  path         String        @db.NVarChar(300)
+  uploadedById Int
+  createdAt    DateTime      @default(now())
+  request      RepairRequest @relation(fields: [requestId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  uploadedBy   User          @relation(fields: [uploadedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([requestId])
+  @@map("attachments")
+}
+
+// Running number per Bangkok month for MR-YYMM-NNNN (utils/repairCode — UPDLOCK in a tx).
+model RepairCodeCounter {
+  yymm   String @id @db.NVarChar(4)
+  lastNo Int
+
+  @@map("repair_code_counters")
 }
 
 // ============================================================================
