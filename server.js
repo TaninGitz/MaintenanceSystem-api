@@ -103,6 +103,8 @@ app.delete('/api/calendar/line-exception', authGuard, requirePermission('calenda
 // ---- ใบแจ้งซ่อม (B6) — per-action rules in utils/repairFlow.allowedActions (checked in the
 // controller, so routes only need authGuard; create needs repair.create) ---------------------
 app.get('/api/repair/list', authGuard, (req, res) => repairController.list(req, res));
+app.get('/api/repair/queue', authGuard, requirePermission('repair.work'), (req, res) => repairController.queue(req, res));
+app.get('/api/repair/line-board', authGuard, (req, res) => repairController.lineBoard(req, res)); // scope checked inside (view.dept / view.all)
 // picker for assign (leader) and addHelper (the primary technician too — B7)
 app.get('/api/repair/technicians', authGuard, requireAnyPermission('repair.assign', 'repair.work'),(req, res) => repairController.technicians(req, res));
 app.get('/api/repair/attachment/:id', authGuard, (req, res) => repairController.attachment(req, res));

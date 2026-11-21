@@ -133,6 +133,19 @@ describe('canView', () => {
         expect(canView(req('OPEN', { departmentId: 99, reportedById: 50 }), REQ)).toBe(false);
         expect(canView(req('OPEN', { departmentId: 99 }), ADMIN)).toBe(true);
     });
+
+    it('B8: view.dept also sees every request on a line owned by its department (line screen)', () => {
+        // reported by maintenance (dept 30) on a line of dept 10
+        expect(canView(req('OPEN', { departmentId: 30, reportedById: 50, lineDepartmentId: 10 }), LEAD)).toBe(true);
+        expect(canView(req('OPEN', { departmentId: 30, reportedById: 50, lineDepartmentId: 10 }), REQ)).toBe(true);
+        expect(canView(req('OPEN', { departmentId: 30, reportedById: 50, lineDepartmentId: 10 }), LEAD_OTHER_DEPT)).toBe(false);
+        // a user without a department never matches a null line department
+        expect(canView(req('OPEN', { departmentId: 30, reportedById: 50, lineDepartmentId: null }), { ...REQ, departmentId: null })).toBe(false);
+    });
+
+    it('B8: seeing a line request does not grant confirm — still the reporting department (spec §6.2)', () => {
+        expect(acts(req('DONE', { departmentId: 30, reportedById: 50, lineDepartmentId: 10, primaryTechId: 5 }), LEAD)).toEqual([]);
+    });
 });
 
 describe('defaultPriority (decided 2026-11-20)', () => {

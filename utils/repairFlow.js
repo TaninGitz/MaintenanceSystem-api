@@ -67,8 +67,17 @@ function allowedActions(request, actor) {
     return Object.keys(ACTION_TARGET).filter((k) => ACTION_TARGET[k].from.includes(request.status) && RULES[k](request, actor));
 }
 
+// view.dept = requests reported by my department OR on a line my department owns (B8 line
+// screen, user 2026-11-21). request.lineDepartmentId = the request's line's department.
+// Confirm / rework stay with the reporting department (sameDept) — spec §6.2.
+const lineOfMyDept = (r, actor) => actor.departmentId != null && r.lineDepartmentId === actor.departmentId;
+
 function canView(request, actor) {
-    return has(actor, 'repair.view.all') || (has(actor, 'repair.view.dept') && sameDept(request, actor)) || request.reportedById === actor.id;
+    return (
+        has(actor, 'repair.view.all') ||
+        (has(actor, 'repair.view.dept') && (sameDept(request, actor) || lineOfMyDept(request, actor))) ||
+        request.reportedById === actor.id
+    );
 }
 
 const PRIORITY_BY_IMPACT = { LINE_STOP: 'URGENT', QUALITY: 'HIGH', ABNORMAL: 'NORMAL' };

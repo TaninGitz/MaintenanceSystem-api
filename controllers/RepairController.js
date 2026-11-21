@@ -6,6 +6,9 @@ const { allowedActions, canView, validateStoppedAt, validateReport, validateDone
 const { nextCode } = require('../utils/repairCode');
 const { computeDowntime } = require('../utils/repairDowntime');
 const { manMinutes, buildTeam, planPrimaryChange } = require('../utils/repairTeam');
+const { sortQueue, QUEUE_MINE_STATUSES } = require('../utils/repairQueue');
+const { machineStatus } = require('../utils/lineBoard');
+const { bangkokDayRange } = require('../utils/dateRange');
 
 // ใบแจ้งซ่อม (B6, spec §6–§8). Every action is guarded by repairFlow.allowedActions (the same
 // list the UI gets), every status change is a conditional update (WHERE status = <from>) +
@@ -30,7 +33,7 @@ const CODE = { select: { id: true, group: true, code: true, name: true, status: 
 const COMP = { select: { id: true, name: true, status: true, componentTypeId: true } };
 const LIST_INCLUDE = {
     machine: { select: { id: true, code: true, name: true } },
-    line: { select: { id: true, code: true, name: true, status: true } },
+    line: { select: { id: true, code: true, name: true, status: true, departmentId: true } },
     reportedBy: NAME,
     symptomCode: CODE,
     assignments: { where: { leftAt: null }, orderBy: { joinedAt: 'asc' }, include: { user: NAME } },
@@ -49,11 +52,12 @@ const DETAIL_INCLUDE = {
 };
 
 // API shape: primaryTech + helpers instead of the raw arrays; memberIds / workingIds feed
-// repairFlow.allowedActions.
+// repairFlow.allowedActions, lineDepartmentId feeds canView (B8).
 function shape({ assignments = [], workLogs = [], ...r }) {
     const primary = assignments.find((a) => a.role === 'PRIMARY')?.user ?? null;
     return {
         ...r,
+        lineDepartmentId: r.line?.departmentId ?? null,
         primaryTech: primary,
         primaryTechId: primary?.id ?? null,
         helpers: assignments.filter((a) => a.role === 'HELPER').map((a) => a.user),
@@ -67,7 +71,9 @@ function scopeWhere(actor) {
     const perms = actor.permissions;
     if (perms.includes('repair.view.all')) return {};
     const or = [{ reportedById: actor.id }];
-    if (perms.includes('repair.view.dept') && actor.departmentId != null) or.push({ departmentId: actor.departmentId });
+    if (perms.includes('repair.view.dept') && actor.departmentId != null) {
+        or.push({ departmentId: actor.departmentId }, { line: { departmentId: actor.departmentId } });
+    }
     return { OR: or };
 }
 
@@ -404,6 +410,85 @@ module.exports = {
             });
             // stopped = codes of other requests whose WorkLog stopped because work started here
             return res.send({ message: 'success', stopped: Array.isArray(stopped) ? stopped : [] });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // Technician queue (B8, spec §7): open = waiting for someone to take it (everyone active sees
+    // the same queue), mine = jobs I'm in that still need me. Sorted by repairQueue. Each row
+    // carries allowedActions (claim inline) and, for mine, my running WorkLog + my minutes.
+    queue: async (req, res) => {
+        try {
+            const actor = actorOf(req);
+            const now = new Date();
+            const [open, mine] = await Promise.all([
+                prisma.repairRequest.findMany({ where: { AND: [scopeWhere(actor), { status: 'OPEN' }] }, include: LIST_INCLUDE, take: 200 }),
+                prisma.repairRequest.findMany({
+                    where: { status: { in: QUEUE_MINE_STATUSES }, assignments: { some: { userId: actor.id, leftAt: null } } },
+                    include: LIST_INCLUDE,
+                }),
+            ]);
+            const logs = mine.length
+                ? await prisma.workLog.findMany({ where: { userId: actor.id, requestId: { in: mine.map((r) => r.id) } }, select: { requestId: true, userId: true, startedAt: true, endedAt: true } })
+                : [];
+            const row = (r) => {
+                const s = shape(r);
+                return { ...s, allowedActions: allowedActions(s, actor) };
+            };
+            return res.send({
+                open: sortQueue(open).map(row),
+                mine: sortQueue(mine).map((r) => {
+                    const my = logs.filter((l) => l.requestId === r.id);
+                    return { ...row(r), myWorkingSince: my.find((l) => !l.endedAt)?.startedAt ?? null, myManMin: manMinutes(my, now).totalMin };
+                }),
+            });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // Line screen (B8, spec §10 #2) for one line: the lines I may pick (my department's, all
+    // with view.all), machine tiles (utils/lineBoard), DONE requests waiting for the line, and
+    // today's requests (still open, reported today or closed today — Bangkok day).
+    lineBoard: async (req, res) => {
+        try {
+            const actor = actorOf(req);
+            const all = actor.permissions.includes('repair.view.all');
+            if (!all && !(actor.permissions.includes('repair.view.dept') && actor.departmentId != null)) throw new HttpError(403, FORBIDDEN);
+            const lines = await prisma.line.findMany({
+                where: { status: 'use', ...(all ? {} : { departmentId: actor.departmentId }) },
+                select: { id: true, code: true, name: true },
+                orderBy: { code: 'asc' },
+            });
+            const line = lines.find((l) => l.id === parseInt(req.query.lineId)) ?? lines[0] ?? null;
+            if (!line) return res.send({ lines, line: null, machines: [], awaitingConfirm: [], today: [] });
+
+            const now = new Date();
+            const today = new Date(now.getTime() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+            const day = bangkokDayRange(today, today).value;
+            const machines = await prisma.machine.findMany({ where: { lineId: line.id, status: 'use' }, select: { id: true, code: true, name: true }, orderBy: { code: 'asc' } });
+            const [active, rows] = await Promise.all([
+                // tiles: every unfinished request of these machines (whatever line it was reported on)
+                prisma.repairRequest.findMany({
+                    where: { machineId: { in: machines.map((m) => m.id) }, status: { in: P.ACTIVE_STATUSES } },
+                    select: { id: true, machineId: true, impact: true, status: true, stoppedAt: true },
+                }),
+                prisma.repairRequest.findMany({
+                    where: { lineId: line.id, OR: [{ status: { in: P.ACTIVE_STATUSES } }, { reportedAt: day }, { closedAt: day }] },
+                    include: { ...LIST_INCLUDE, causeCode: CODE, actionCode: CODE },
+                }),
+            ]);
+            const shaped = rows.map(shape);
+            const open = sortQueue(shaped.filter((r) => P.ACTIVE_STATUSES.includes(r.status)));
+            const finished = shaped.filter((r) => !P.ACTIVE_STATUSES.includes(r.status)).sort((a, b) => b.reportedAt - a.reportedAt);
+            return res.send({
+                lines,
+                line,
+                machines: machines.map((m) => ({ ...m, ...machineStatus(active.filter((r) => r.machineId === m.id)) })),
+                awaitingConfirm: open.filter((r) => r.status === 'DONE').map((r) => ({ ...r, allowedActions: allowedActions(r, actor) })),
+                today: [...open, ...finished],
+            });
         } catch (e) {
             return fail(res, e);
         }
