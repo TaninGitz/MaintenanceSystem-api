@@ -5,10 +5,13 @@ const P = require('../utils/repairPolicy');
 const { allowedActions, canView, validateStoppedAt, validateReport, validateDone, validateReason } = require('../utils/repairFlow');
 const { nextCode } = require('../utils/repairCode');
 const { computeDowntime } = require('../utils/repairDowntime');
+const { manMinutes, buildTeam, planPrimaryChange } = require('../utils/repairTeam');
 
 // ใบแจ้งซ่อม (B6, spec §6–§8). Every action is guarded by repairFlow.allowedActions (the same
 // list the UI gets), every status change is a conditional update (WHERE status = <from>) +
 // a RepairStatusLog row in one transaction — double clicks / two people at once → 409.
+// B7: every action first locks the request row, so team / WorkLog changes on one request run
+// one after another; starting work also locks the user row (one job at a time, spec §7).
 const STALE = 'ใบนี้ถูกเปลี่ยนสถานะโดยผู้อื่นแล้ว กรุณาโหลดใหม่';
 const NOT_FOUND = 'ไม่พบใบแจ้งซ่อม';
 const FORBIDDEN = 'ไม่มีสิทธิ์ทำรายการนี้ในสถานะนี้';
@@ -30,7 +33,8 @@ const LIST_INCLUDE = {
     line: { select: { id: true, code: true, name: true, status: true } },
     reportedBy: NAME,
     symptomCode: CODE,
-    assignments: { where: { role: 'PRIMARY', leftAt: null }, include: { user: NAME } },
+    assignments: { where: { leftAt: null }, orderBy: { joinedAt: 'asc' }, include: { user: NAME } },
+    workLogs: { where: { endedAt: null }, select: { userId: true } },
 };
 const DETAIL_INCLUDE = {
     ...LIST_INCLUDE,
@@ -44,10 +48,18 @@ const DETAIL_INCLUDE = {
     attachments: { orderBy: { id: 'asc' }, select: { id: true, stage: true, createdAt: true, uploadedById: true } },
 };
 
-// API shape: primaryTech instead of the assignments array (B7 will add helpers).
-function shape({ assignments, ...r }) {
-    const primary = assignments?.[0]?.user ?? null;
-    return { ...r, primaryTech: primary, primaryTechId: primary?.id ?? null };
+// API shape: primaryTech + helpers instead of the raw arrays; memberIds / workingIds feed
+// repairFlow.allowedActions.
+function shape({ assignments = [], workLogs = [], ...r }) {
+    const primary = assignments.find((a) => a.role === 'PRIMARY')?.user ?? null;
+    return {
+        ...r,
+        primaryTech: primary,
+        primaryTechId: primary?.id ?? null,
+        helpers: assignments.filter((a) => a.role === 'HELPER').map((a) => a.user),
+        memberIds: assignments.map((a) => a.userId),
+        workingIds: workLogs.map((l) => l.userId),
+    };
 }
 
 // Visibility as a Prisma where (mirrors repairFlow.canView).
@@ -83,8 +95,35 @@ async function move(tx, r, to, actorId, { data = {}, note = null } = {}) {
     await tx.repairStatusLog.create({ data: { requestId: r.id, fromStatus: r.status, toStatus: to, actorId, note } });
 }
 
-async function closePrimary(tx, requestId, at) {
-    await tx.assignment.updateMany({ where: { requestId, role: 'PRIMARY', leftAt: null }, data: { leftAt: at } });
+const lockRequest = (tx, id) => tx.$executeRaw`UPDATE [dbo].[repair_requests] SET [status] = [status] WHERE [id] = ${id}`;
+
+// userIds null = everyone on the request.
+async function closeAssignments(tx, requestId, userIds, at) {
+    await tx.assignment.updateMany({ where: { requestId, leftAt: null, ...(userIds ? { userId: { in: userIds } } : {}) }, data: { leftAt: at } });
+}
+async function closeWork(tx, requestId, userIds, at) {
+    const res = await tx.workLog.updateMany({ where: { requestId, endedAt: null, ...(userIds ? { userId: { in: userIds } } : {}) }, data: { endedAt: at } });
+    return res.count;
+}
+
+// One job at a time (spec §7): lock the user row (no-op UPDATE) so two "start" calls by the same
+// person run in turn, stop whatever they are working on elsewhere, then open a log here.
+// Returns the codes of requests whose work was stopped (the UI tells the user).
+async function openWork(tx, requestId, userId, at) {
+    await tx.$executeRaw`UPDATE [dbo].[users] SET [status] = [status] WHERE [id] = ${userId}`;
+    const open = await tx.workLog.findMany({ where: { userId, endedAt: null }, select: { id: true, requestId: true, request: { select: { code: true } } } });
+    if (open.some((l) => l.requestId === requestId)) return [];
+    if (open.length) await tx.workLog.updateMany({ where: { id: { in: open.map((l) => l.id) } }, data: { endedAt: at } });
+    await tx.workLog.create({ data: { requestId, userId, startedAt: at } });
+    return open.map((l) => l.request.code);
+}
+
+async function findTech(tx, body) {
+    const techId = parseInt(body.techId);
+    if (!techId) throw new HttpError(400, 'กรุณาเลือกช่าง');
+    const tech = await tx.user.findFirst({ where: { id: techId, status: 'use', roles: { some: { role: { status: 'use', permissions: { some: { permission: { code: 'repair.work' } } } } } } }, select: { id: true, name: true } });
+    if (!tech) throw new HttpError(400, 'ไม่พบช่าง หรือผู้ใช้นี้ไม่ใช่ช่าง');
+    return tech;
 }
 
 async function validateDoneInput(client, r, body) {
@@ -104,38 +143,47 @@ const ACTIONS = {
             tx.assignment.create({ data: { requestId: r.id, userId: a.id, role: 'PRIMARY', assignedById: a.id, joinedAt: now } })
         ),
 
+    // Set / change the primary (spec §7). body { techId, keepAsHelper } — keepAsHelper false = transfer.
     assign: async (tx, r, a, body, now) => {
-        const techId = parseInt(body.techId);
-        if (!techId) throw new HttpError(400, 'กรุณาเลือกช่าง');
-        if (techId === r.primaryTechId) throw new HttpError(400, 'ช่างคนนี้เป็นช่างหลักอยู่แล้ว');
-        const tech = await tx.user.findFirst({ where: { id: techId, status: 'use', roles: { some: { role: { status: 'use', permissions: { some: { permission: { code: 'repair.work' } } } } } } }, select: { id: true, name: true } });
-        if (!tech) throw new HttpError(400, 'ไม่พบช่าง หรือผู้ใช้นี้ไม่ใช่ช่าง');
+        const tech = await findTech(tx, body);
+        const keepOld = body.keepAsHelper === true;
+        const plan = planPrimaryChange({ primaryId: r.primaryTechId, memberIds: r.memberIds, newId: tech.id, keepOld });
+        if (!plan.ok) throw new HttpError(400, plan.message);
+        const { closeUserIds, create, stopWorkUserIds } = plan.value;
         if (r.status === 'OPEN') {
             await move(tx, r, 'ASSIGNED', a.id, { data: { firstAssignedAt: now }, note: `มอบหมายให้ ${tech.name}` });
         } else {
-            // primary change without a status change: lock the row on its current status
-            const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: r.status }, data: { status: r.status } });
-            if (res.count === 0) throw new HttpError(409, STALE);
-            await closePrimary(tx, r.id, now);
-            await logAudit(tx, { entityType: 'RepairRequest', entityId: r.id, action: 'update', actorId: a.id, changes: { primaryTech: { from: r.primaryTech?.name ?? null, to: tech.name } } });
+            const changes = { primaryTech: { from: r.primaryTech?.name ?? null, to: tech.name } };
+            if (r.primaryTechId) changes.oldPrimaryStaysAsHelper = { from: null, to: keepOld };
+            await logAudit(tx, { entityType: 'RepairRequest', entityId: r.id, action: 'update', actorId: a.id, changes });
         }
-        await tx.assignment.create({ data: { requestId: r.id, userId: tech.id, role: 'PRIMARY', assignedById: a.id, joinedAt: now } });
+        if (closeUserIds.length) await closeAssignments(tx, r.id, closeUserIds, now);
+        if (stopWorkUserIds.length) await closeWork(tx, r.id, stopWorkUserIds, now);
+        for (const c of create) await tx.assignment.create({ data: { requestId: r.id, userId: c.userId, role: c.role, assignedById: a.id, joinedAt: now } });
     },
 
-    start: (tx, r, a) => move(tx, r, 'IN_PROGRESS', a.id),
+    start: async (tx, r, a, body, now) => {
+        await move(tx, r, 'IN_PROGRESS', a.id);
+        return openWork(tx, r.id, a.id, now);
+    },
 
-    hold: async (tx, r, a, body) => {
+    hold: async (tx, r, a, body, now) => {
         const reason = validateReason(body.reason, 'เหตุผลที่รอ / อะไหล่ที่รอ');
         if (!reason.ok) throw new HttpError(400, reason.message);
         await move(tx, r, 'ON_HOLD', a.id, { data: { holdReason: reason.value }, note: reason.value });
+        await closeWork(tx, r.id, null, now); // spec §6.2: everyone's WorkLog stops
     },
 
-    resume: (tx, r, a) => move(tx, r, 'IN_PROGRESS', a.id, { data: { holdReason: null } }),
+    resume: async (tx, r, a, body, now) => {
+        await move(tx, r, 'IN_PROGRESS', a.id, { data: { holdReason: null } });
+        return openWork(tx, r.id, a.id, now); // only the person who resumes (user 2026-11-21)
+    },
 
     done: async (tx, r, a, body, now) => {
         const v = await validateDoneInput(tx, r, body);
         const { netMin } = await computeDowntime(tx, { ...r, lastDoneAt: now });
         await move(tx, r, 'DONE', a.id, { data: { ...v, lastDoneAt: now, downtimeNetMin: netMin } });
+        await closeWork(tx, r.id, null, now);
     },
 
     confirm: (tx, r, a, body, now) => move(tx, r, 'CLOSED', a.id, { data: { closedAt: now, closedById: a.id } }),
@@ -150,7 +198,37 @@ const ACTIONS = {
         const reason = validateReason(body.reason, 'เหตุผลที่ยกเลิก');
         if (!reason.ok) throw new HttpError(400, reason.message);
         await move(tx, r, 'CANCELLED', a.id, { note: reason.value });
-        await closePrimary(tx, r.id, now);
+        await closeWork(tx, r.id, null, now);
+        await closeAssignments(tx, r.id, null, now);
+    },
+
+    // ---- team + time (B7) — the action handler already locked the request row ----
+    join: async (tx, r, a, body, now) => {
+        await tx.assignment.create({ data: { requestId: r.id, userId: a.id, role: 'HELPER', assignedById: a.id, joinedAt: now } });
+    },
+
+    addHelper: async (tx, r, a, body, now) => {
+        const tech = await findTech(tx, body);
+        if (r.memberIds.includes(tech.id)) throw new HttpError(400, 'ช่างคนนี้อยู่ในงานแล้ว');
+        await tx.assignment.create({ data: { requestId: r.id, userId: tech.id, role: 'HELPER', assignedById: a.id, joinedAt: now } });
+    },
+
+    removeHelper: async (tx, r, a, body, now) => {
+        const techId = parseInt(body.techId);
+        if (!techId || !r.memberIds.includes(techId) || techId === r.primaryTechId) throw new HttpError(400, 'ไม่พบผู้ช่วยคนนี้ในงาน');
+        await closeWork(tx, r.id, [techId], now);
+        await closeAssignments(tx, r.id, [techId], now);
+    },
+
+    leave: async (tx, r, a, body, now) => {
+        await closeWork(tx, r.id, [a.id], now);
+        await closeAssignments(tx, r.id, [a.id], now);
+    },
+
+    startWork: (tx, r, a, body, now) => openWork(tx, r.id, a.id, now),
+
+    stopWork: async (tx, r, a, body, now) => {
+        if (!(await closeWork(tx, r.id, [a.id], now))) throw new HttpError(409, STALE);
     },
 
     priority: async (tx, r, a, body) => {
@@ -177,11 +255,13 @@ const ACTIONS = {
 
 function fail(res, e) {
     if (e instanceof HttpError) return res.status(e.status).send({ message: e.message, ...e.extra });
+    // a filtered unique index (B7 team / WorkLog) caught a race the row locks didn't
+    if (e?.code === 'P2002') return res.status(409).send({ message: STALE });
     return res.status(500).send({ message: e.message });
 }
 
 module.exports = {
-    // ?status=A,B &lineId= &mine=1 (reported by me or I'm the primary) &q= code/machine &page=
+    // ?status=A,B &lineId= &mine=1 (reported by me or I'm in the job) &q= code/machine &page=
     list: async (req, res) => {
         try {
             const actor = actorOf(req);
@@ -221,7 +301,17 @@ module.exports = {
                 r.status === 'CANCELLED'
                     ? null
                     : { ...(await computeDowntime(prisma, r)), isFinal: !!r.lastDoneAt, countsAsDowntime: r.impact === 'LINE_STOP' };
-            return res.send({ result: { ...s, downtime, allowedActions: allowedActions(s, actor) } });
+            // Team incl. people who left (their man-hour stays, spec §7) + where I'm working now.
+            const now = new Date();
+            const [assignments, logs, mine] = await Promise.all([
+                prisma.assignment.findMany({ where: { requestId: r.id }, include: { user: NAME } }),
+                prisma.workLog.findMany({ where: { requestId: r.id }, select: { userId: true, startedAt: true, endedAt: true } }),
+                prisma.workLog.findFirst({ where: { userId: actor.id, endedAt: null }, select: { requestId: true, startedAt: true, request: { select: { code: true } } } }),
+            ]);
+            const team = buildTeam(assignments, logs, now);
+            const manHourMin = manMinutes(logs, now).totalMin;
+            const myActiveWork = mine ? { requestId: mine.requestId, code: mine.request.code, startedAt: mine.startedAt } : null;
+            return res.send({ result: { ...s, downtime, team, manHourMin, myActiveWork, allowedActions: allowedActions(s, actor) } });
         } catch (e) {
             return fail(res, e);
         }
@@ -306,12 +396,14 @@ module.exports = {
             const name = req.body.action;
             if (!ACTIONS[name]) throw new HttpError(400, 'ไม่รู้จักรายการนี้');
             const now = new Date();
-            await prisma.$transaction(async (tx) => {
+            const stopped = await prisma.$transaction(async (tx) => {
+                await lockRequest(tx, id); // before reading, so the team checks see the latest rows
                 const r = await loadForAction(tx, id, actor);
                 if (!allowedActions(r, actor).includes(name)) throw new HttpError(403, FORBIDDEN);
-                await ACTIONS[name](tx, r, actor, req.body, now);
+                return ACTIONS[name](tx, r, actor, req.body, now);
             });
-            return res.send({ message: 'success' });
+            // stopped = codes of other requests whose WorkLog stopped because work started here
+            return res.send({ message: 'success', stopped: Array.isArray(stopped) ? stopped : [] });
         } catch (e) {
             return fail(res, e);
         }

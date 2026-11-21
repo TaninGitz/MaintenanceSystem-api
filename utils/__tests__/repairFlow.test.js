@@ -23,7 +23,16 @@ const LEADER = actor(7, 'LEADER', 30);
 const SUP = actor(8, 'SUPERVISOR', 30);
 const ADMIN = actor(9, 'ADMIN', null);
 
-const req = (status, extra = {}) => ({ status, reportedById: 1, departmentId: 10, primaryTechId: null, ...extra });
+// memberIds = everyone currently in the job (primary + helpers); workingIds = open WorkLog.
+const req = (status, extra = {}) => ({
+    status,
+    reportedById: 1,
+    departmentId: 10,
+    primaryTechId: null,
+    memberIds: extra.primaryTechId ? [extra.primaryTechId] : [],
+    workingIds: [],
+    ...extra,
+});
 const acts = (r, a) => allowedActions(r, a).sort();
 
 describe('ACTION_TARGET (spec §6.2 diagram)', () => {
@@ -53,18 +62,47 @@ describe('allowedActions', () => {
         expect(acts(req('IN_PROGRESS', { primaryTechId: 5 }), REQ)).toEqual([]); // too late to cancel
     });
 
-    it('ASSIGNED / REWORK: only the primary technician starts', () => {
-        expect(acts(req('ASSIGNED', { primaryTechId: 5 }), TECH)).toEqual(['start']);
-        expect(acts(req('ASSIGNED', { primaryTechId: 5 }), TECH2)).toEqual([]);
-        expect(acts(req('REWORK', { primaryTechId: 5 }), TECH)).toEqual(['start']);
-        expect(acts(req('ASSIGNED', { primaryTechId: 5 }), LEADER)).toEqual(['assign', 'cancel', 'priority']);
+    it('ASSIGNED / REWORK: anyone in the job starts; others may join; primary adds helpers', () => {
+        expect(acts(req('ASSIGNED', { primaryTechId: 5 }), TECH)).toEqual(['addHelper', 'start']);
+        expect(acts(req('ASSIGNED', { primaryTechId: 5 }), TECH2)).toEqual(['join']);
+        expect(acts(req('ASSIGNED', { primaryTechId: 5, memberIds: [5, 6] }), TECH2)).toEqual(['leave', 'start']);
+        expect(acts(req('REWORK', { primaryTechId: 5 }), TECH)).toEqual(['addHelper', 'start']);
+        expect(acts(req('REWORK', { primaryTechId: 5, memberIds: [5, 6] }), TECH2)).toEqual(['leave', 'start']);
+        expect(acts(req('ASSIGNED', { primaryTechId: 5 }), LEADER)).toEqual(['addHelper', 'assign', 'cancel', 'join', 'priority']);
     });
 
-    it('IN_PROGRESS: primary holds or finishes; ON_HOLD: primary resumes', () => {
-        expect(acts(req('IN_PROGRESS', { primaryTechId: 5 }), TECH)).toEqual(['done', 'hold']);
-        expect(acts(req('IN_PROGRESS', { primaryTechId: 5 }), TECH2)).toEqual([]);
-        expect(acts(req('ON_HOLD', { primaryTechId: 5 }), TECH)).toEqual(['resume']);
-        expect(acts(req('IN_PROGRESS', { primaryTechId: 7 }), LEADER)).toEqual(['assign', 'done', 'hold', 'priority']); // leader as primary
+    it('IN_PROGRESS: primary holds or finishes; everyone in the job starts / stops their own time', () => {
+        expect(acts(req('IN_PROGRESS', { primaryTechId: 5, workingIds: [5] }), TECH)).toEqual(['addHelper', 'done', 'hold', 'stopWork']);
+        expect(acts(req('IN_PROGRESS', { primaryTechId: 5 }), TECH)).toEqual(['addHelper', 'done', 'hold', 'startWork']);
+        expect(acts(req('IN_PROGRESS', { primaryTechId: 5 }), TECH2)).toEqual(['join']);
+        expect(acts(req('IN_PROGRESS', { primaryTechId: 5, memberIds: [5, 6] }), TECH2)).toEqual(['leave', 'startWork']);
+        expect(acts(req('IN_PROGRESS', { primaryTechId: 5, memberIds: [5, 6], workingIds: [6] }), TECH2)).toEqual(['leave', 'stopWork']);
+        expect(acts(req('IN_PROGRESS', { primaryTechId: 7, workingIds: [7] }), LEADER)).toEqual(['addHelper', 'assign', 'done', 'hold', 'priority', 'stopWork']); // leader as primary
+    });
+
+    it('ON_HOLD: anyone in the job resumes; hold/done stay primary-only', () => {
+        expect(acts(req('ON_HOLD', { primaryTechId: 5 }), TECH)).toEqual(['addHelper', 'resume']);
+        expect(acts(req('ON_HOLD', { primaryTechId: 5, memberIds: [5, 6] }), TECH2)).toEqual(['leave', 'resume']);
+        expect(acts(req('IN_PROGRESS', { primaryTechId: 5, memberIds: [5, 6] }), TECH2)).not.toContain('done');
+    });
+
+    it('removeHelper only when there is a helper — primary or leader/supervisor', () => {
+        const withHelper = req('IN_PROGRESS', { primaryTechId: 5, memberIds: [5, 6] });
+        expect(acts(withHelper, TECH)).toContain('removeHelper');
+        expect(acts(withHelper, LEADER)).toContain('removeHelper');
+        expect(acts(withHelper, TECH2)).not.toContain('removeHelper'); // a helper uses leave
+        expect(acts(req('IN_PROGRESS', { primaryTechId: 5 }), LEADER)).not.toContain('removeHelper');
+    });
+
+    it('the primary cannot leave (a leader transfers instead); requesters get no team actions', () => {
+        expect(acts(req('IN_PROGRESS', { primaryTechId: 5 }), TECH)).not.toContain('leave');
+        expect(acts(req('IN_PROGRESS', { primaryTechId: 5 }), REQ)).toEqual([]);
+        expect(acts(req('ASSIGNED', { primaryTechId: 5 }), LEAD)).toEqual(['cancel']);
+    });
+
+    it('no team changes once DONE / CLOSED', () => {
+        expect(acts(req('DONE', { primaryTechId: 5, memberIds: [5, 6] }), TECH)).toEqual([]);
+        expect(acts(req('DONE', { primaryTechId: 5, memberIds: [5, 6] }), LEADER)).toEqual(['editDone', 'priority']);
     });
 
     it('DONE: lead of the reporting department confirms or reworks', () => {

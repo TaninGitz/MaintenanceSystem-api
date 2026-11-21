@@ -1,10 +1,14 @@
 // Repair request workflow rules (B6, spec §6–§8). Pure — the API guards every action with
 // allowedActions() and sends the list to the UI, so the buttons and the server agree.
 //
-// request = { status, reportedById, departmentId, primaryTechId }   (departmentId = the
-//            reporter's department at report time — whose REQUESTER_LEAD confirms/reworks)
+// request = { status, reportedById, departmentId, primaryTechId, memberIds, workingIds }
+//            departmentId = the reporter's department at report time (whose REQUESTER_LEAD
+//            confirms/reworks) · memberIds = everyone currently in the job (primary + helpers,
+//            B7) · workingIds = people with an open WorkLog on it
 // actor   = { id, departmentId, permissions: string[] | Set }        (req.user → actorOf)
 const P = require('./repairPolicy');
+
+const TEAM_STATUSES = ['ASSIGNED', 'IN_PROGRESS', 'ON_HOLD', 'REWORK'];
 
 const ACTION_TARGET = {
     claim: { from: ['OPEN'], to: 'ASSIGNED' }, // first technician to take it = primary
@@ -18,19 +22,31 @@ const ACTION_TARGET = {
     cancel: { from: ['OPEN', 'ASSIGNED'], to: 'CANCELLED' },
     editDone: { from: ['DONE', 'REWORK', 'CLOSED'], to: null }, // fix repair data afterwards (audited)
     priority: { from: P.ACTIVE_STATUSES, to: null },
+    // B7 team + time (no status change). WorkLogs are only open while IN_PROGRESS.
+    join: { from: TEAM_STATUSES, to: null }, // a technician joins as a helper
+    addHelper: { from: TEAM_STATUSES, to: null },
+    removeHelper: { from: TEAM_STATUSES, to: null },
+    leave: { from: TEAM_STATUSES, to: null }, // a helper leaves (the primary is transferred instead)
+    startWork: { from: ['IN_PROGRESS'], to: null }, // open my WorkLog (stops my work elsewhere)
+    stopWork: { from: ['IN_PROGRESS'], to: null },
 };
 
 const has = (actor, code) => (actor.permissions instanceof Set ? actor.permissions.has(code) : (actor.permissions ?? []).includes(code));
 const sameDept = (r, actor) => actor.departmentId != null && actor.departmentId === r.departmentId;
 
-// Who may do what (spec §6.2). Until B7 adds helpers, "ช่างที่อยู่ในงาน" = the primary.
+const inJob = (r, a) => (r.memberIds ?? []).includes(a.id);
+const isPrimary = (r, a) => r.primaryTechId === a.id;
+const working = (r, a) => (r.workingIds ?? []).includes(a.id);
+const hasHelper = (r) => (r.memberIds ?? []).some((id) => id !== r.primaryTechId);
+
+// Who may do what (spec §6.2 / §7). "ช่างที่อยู่ในงาน" = primary or helper (memberIds).
 const RULES = {
     claim: (r, a) => has(a, 'repair.work'),
     assign: (r, a) => has(a, 'repair.assign'),
-    start: (r, a) => has(a, 'repair.work') && r.primaryTechId === a.id,
-    hold: (r, a) => has(a, 'repair.work') && r.primaryTechId === a.id,
-    resume: (r, a) => has(a, 'repair.work') && r.primaryTechId === a.id,
-    done: (r, a) => has(a, 'repair.work') && r.primaryTechId === a.id,
+    start: (r, a) => has(a, 'repair.work') && inJob(r, a),
+    hold: (r, a) => has(a, 'repair.work') && isPrimary(r, a),
+    resume: (r, a) => has(a, 'repair.work') && inJob(r, a),
+    done: (r, a) => has(a, 'repair.work') && isPrimary(r, a),
     confirm: (r, a) => has(a, 'repair.confirm') && sameDept(r, a),
     rework: (r, a) => has(a, 'repair.confirm') && sameDept(r, a),
     cancel: (r, a) =>
@@ -39,6 +55,12 @@ const RULES = {
         (has(a, 'repair.cancel.own') && r.reportedById === a.id),
     editDone: (r, a) => has(a, 'repair.edit_done'),
     priority: (r, a) => has(a, 'repair.priority'),
+    join: (r, a) => has(a, 'repair.work') && !inJob(r, a),
+    addHelper: (r, a) => has(a, 'repair.assign') || (has(a, 'repair.work') && isPrimary(r, a)),
+    removeHelper: (r, a) => hasHelper(r) && (has(a, 'repair.assign') || (has(a, 'repair.work') && isPrimary(r, a))),
+    leave: (r, a) => inJob(r, a) && !isPrimary(r, a),
+    startWork: (r, a) => has(a, 'repair.work') && inJob(r, a) && !working(r, a),
+    stopWork: (r, a) => working(r, a),
 };
 
 function allowedActions(request, actor) {

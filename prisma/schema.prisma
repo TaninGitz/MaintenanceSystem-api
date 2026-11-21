@@ -84,6 +84,7 @@ model User {
   assignments       Assignment[]      @relation("AssignmentUser")
   assignmentsGiven  Assignment[]      @relation("AssignmentAssignedBy")
   repairAttachments Attachment[]
+  workLogs          WorkLog[]
 
   @@index([departmentId])
   @@map("users")
@@ -388,6 +389,7 @@ model RepairRequest {
   statusLogs          RepairStatusLog[]
   assignments         Assignment[]
   attachments         Attachment[]
+  workLogs            WorkLog[]
 
   @@index([machineId, status])
   @@index([status])
@@ -412,8 +414,10 @@ model RepairStatusLog {
   @@map("repair_status_logs")
 }
 
-// Who works the job (spec §7). B6 uses PRIMARY only; B7 adds HELPER, transfer, WorkLog.
-// Current primary = role PRIMARY and leftAt null.
+// Who works the job (spec §7). Current members = leftAt null; current primary = role PRIMARY
+// and leftAt null. Role change / transfer closes the row (leftAt) and opens a new one.
+// FILTERED unique indexes (hand-written in migration b7_work_logs — Prisma can't express them):
+//   (requestId, userId) WHERE leftAt IS NULL · (requestId) WHERE role='PRIMARY' AND leftAt IS NULL
 model Assignment {
   id           Int           @id @default(autoincrement())
   requestId    Int
@@ -429,6 +433,23 @@ model Assignment {
   @@index([requestId])
   @@index([userId])
   @@map("assignments")
+}
+
+// Hands-on time (spec §7: one job at a time per person). Keyed by request + user, not by
+// assignment, so a role change doesn't split a running log. Open (endedAt null) only while the
+// request is IN_PROGRESS. FILTERED unique (userId) WHERE endedAt IS NULL (migration b7_work_logs).
+model WorkLog {
+  id        Int           @id @default(autoincrement())
+  requestId Int
+  userId    Int
+  startedAt DateTime
+  endedAt   DateTime?
+  request   RepairRequest @relation(fields: [requestId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  user      User          @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([requestId])
+  @@index([userId])
+  @@map("work_logs")
 }
 
 // Photos (B6: images only). path is RELATIVE to UPLOAD_ROOT (utils/storageProvider).
