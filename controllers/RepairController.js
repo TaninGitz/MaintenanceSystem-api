@@ -8,6 +8,10 @@ const { computeDowntime } = require('../utils/repairDowntime');
 const { manMinutes, buildTeam, planPrimaryChange } = require('../utils/repairTeam');
 const { sortQueue, QUEUE_MINE_STATUSES } = require('../utils/repairQueue');
 const { machineStatus } = require('../utils/lineBoard');
+const { boardColumns, boardSummary, techLoad, BOARD_STATUSES } = require('../utils/repairBoard');
+const { timeSegments: timeSeg, repairTiming, buildTimeline } = require('../utils/repairTimeline');
+const { listFilter, exportRow, EXPORT_COLUMNS, EXPORT_MAX } = require('../utils/repairListFilter');
+const { sendExcel } = require('../utils/excelHelper');
 const { bangkokDayRange } = require('../utils/dateRange');
 
 // ใบแจ้งซ่อม (B6, spec §6–§8). Every action is guarded by repairFlow.allowedActions (the same
@@ -66,6 +70,13 @@ function shape({ assignments = [], workLogs = [], ...r }) {
     };
 }
 
+// list + export: visibility scope AND the page's filters (utils/repairListFilter).
+function listWhere(req, actor) {
+    const f = listFilter(req.query, actor);
+    if (!f.ok) throw new HttpError(400, f.message);
+    return { AND: [scopeWhere(actor), ...f.value] };
+}
+
 // Visibility as a Prisma where (mirrors repairFlow.canView).
 function scopeWhere(actor) {
     const perms = actor.permissions;
@@ -95,10 +106,11 @@ async function activeComponentOf(client, id, machineId) {
 }
 
 // Conditional status change + log row. Throws 409 if someone else moved it first.
-async function move(tx, r, to, actorId, { data = {}, note = null } = {}) {
+// at = the action's clock (same instant as leftAt / lastDoneAt written with it — B9b timeline)
+async function move(tx, r, to, actorId, { data = {}, note = null, at = undefined } = {}) {
     const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: r.status }, data: { status: to, ...data } });
     if (res.count === 0) throw new HttpError(409, STALE);
-    await tx.repairStatusLog.create({ data: { requestId: r.id, fromStatus: r.status, toStatus: to, actorId, note } });
+    await tx.repairStatusLog.create({ data: { requestId: r.id, fromStatus: r.status, toStatus: to, actorId, note, at } });
 }
 
 const lockRequest = (tx, id) => tx.$executeRaw`UPDATE [dbo].[repair_requests] SET [status] = [status] WHERE [id] = ${id}`;
@@ -145,7 +157,7 @@ async function validateDoneInput(client, r, body) {
 // One handler per action — r = current request (shaped), a = actor, now = this request's clock.
 const ACTIONS = {
     claim: (tx, r, a, body, now) =>
-        move(tx, r, 'ASSIGNED', a.id, { data: { firstAssignedAt: now } }).then(() =>
+        move(tx, r, 'ASSIGNED', a.id, { at: now, data: { firstAssignedAt: now } }).then(() =>
             tx.assignment.create({ data: { requestId: r.id, userId: a.id, role: 'PRIMARY', assignedById: a.id, joinedAt: now } })
         ),
 
@@ -157,7 +169,7 @@ const ACTIONS = {
         if (!plan.ok) throw new HttpError(400, plan.message);
         const { closeUserIds, create, stopWorkUserIds } = plan.value;
         if (r.status === 'OPEN') {
-            await move(tx, r, 'ASSIGNED', a.id, { data: { firstAssignedAt: now }, note: `มอบหมายให้ ${tech.name}` });
+            await move(tx, r, 'ASSIGNED', a.id, { at: now, data: { firstAssignedAt: now }, note: `มอบหมายให้ ${tech.name}` });
         } else {
             const changes = { primaryTech: { from: r.primaryTech?.name ?? null, to: tech.name } };
             if (r.primaryTechId) changes.oldPrimaryStaysAsHelper = { from: null, to: keepOld };
@@ -169,41 +181,41 @@ const ACTIONS = {
     },
 
     start: async (tx, r, a, body, now) => {
-        await move(tx, r, 'IN_PROGRESS', a.id);
+        await move(tx, r, 'IN_PROGRESS', a.id, { at: now });
         return openWork(tx, r.id, a.id, now);
     },
 
     hold: async (tx, r, a, body, now) => {
         const reason = validateReason(body.reason, 'เหตุผลที่รอ / อะไหล่ที่รอ');
         if (!reason.ok) throw new HttpError(400, reason.message);
-        await move(tx, r, 'ON_HOLD', a.id, { data: { holdReason: reason.value }, note: reason.value });
+        await move(tx, r, 'ON_HOLD', a.id, { at: now, data: { holdReason: reason.value }, note: reason.value });
         await closeWork(tx, r.id, null, now); // spec §6.2: everyone's WorkLog stops
     },
 
     resume: async (tx, r, a, body, now) => {
-        await move(tx, r, 'IN_PROGRESS', a.id, { data: { holdReason: null } });
+        await move(tx, r, 'IN_PROGRESS', a.id, { at: now, data: { holdReason: null } });
         return openWork(tx, r.id, a.id, now); // only the person who resumes (user 2026-11-21)
     },
 
     done: async (tx, r, a, body, now) => {
         const v = await validateDoneInput(tx, r, body);
         const { netMin } = await computeDowntime(tx, { ...r, lastDoneAt: now });
-        await move(tx, r, 'DONE', a.id, { data: { ...v, lastDoneAt: now, downtimeNetMin: netMin } });
+        await move(tx, r, 'DONE', a.id, { at: now, data: { ...v, lastDoneAt: now, downtimeNetMin: netMin } });
         await closeWork(tx, r.id, null, now);
     },
 
-    confirm: (tx, r, a, body, now) => move(tx, r, 'CLOSED', a.id, { data: { closedAt: now, closedById: a.id } }),
+    confirm: (tx, r, a, body, now) => move(tx, r, 'CLOSED', a.id, { at: now, data: { closedAt: now, closedById: a.id } }),
 
-    rework: async (tx, r, a, body) => {
+    rework: async (tx, r, a, body, now) => {
         const reason = validateReason(body.reason, 'เหตุผลที่ตีกลับ');
         if (!reason.ok) throw new HttpError(400, reason.message);
-        await move(tx, r, 'REWORK', a.id, { data: { reworkCount: { increment: 1 } }, note: reason.value });
+        await move(tx, r, 'REWORK', a.id, { at: now, data: { reworkCount: { increment: 1 } }, note: reason.value });
     },
 
     cancel: async (tx, r, a, body, now) => {
         const reason = validateReason(body.reason, 'เหตุผลที่ยกเลิก');
         if (!reason.ok) throw new HttpError(400, reason.message);
-        await move(tx, r, 'CANCELLED', a.id, { note: reason.value });
+        await move(tx, r, 'CANCELLED', a.id, { at: now, note: reason.value });
         await closeWork(tx, r.id, null, now);
         await closeAssignments(tx, r.id, null, now);
     },
@@ -271,24 +283,34 @@ module.exports = {
     list: async (req, res) => {
         try {
             const actor = actorOf(req);
-            const statuses = String(req.query.status ?? '').split(',').filter((s) => P.STATUSES.includes(s));
-            const lineId = parseInt(req.query.lineId);
-            const q = String(req.query.q ?? '').trim();
+            const where = listWhere(req, actor);
             const page = Math.max(0, parseInt(req.query.page) || 0);
-            const where = {
-                AND: [
-                    scopeWhere(actor),
-                    statuses.length ? { status: { in: statuses } } : {},
-                    lineId ? { lineId } : {},
-                    req.query.mine === '1' ? { OR: [{ reportedById: actor.id }, { assignments: { some: { userId: actor.id, leftAt: null } } }] } : {},
-                    q ? { OR: [{ code: { contains: q } }, { machine: { code: { contains: q } } }, { machine: { name: { contains: q } } }] } : {},
-                ],
-            };
             const [total, rows] = await Promise.all([
                 prisma.repairRequest.count({ where }),
                 prisma.repairRequest.findMany({ where, include: LIST_INCLUDE, orderBy: { reportedAt: 'desc' }, take: 50, skip: page * 50 }),
             ]);
             return res.send({ total, results: rows.map(shape) });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // Same filters as the list (B9c) → .xlsx, newest first, up to EXPORT_MAX rows.
+    export: async (req, res) => {
+        try {
+            const actor = actorOf(req);
+            const where = listWhere(req, actor);
+            const total = await prisma.repairRequest.count({ where });
+            if (total > EXPORT_MAX) throw new HttpError(400, `ข้อมูล ${total} ใบ เกิน ${EXPORT_MAX} ใบ — กรุณากรองช่วงวันที่ให้แคบลง`);
+            const rows = await prisma.repairRequest.findMany({
+                where,
+                include: { ...LIST_INCLUDE, department: { select: { code: true, name: true } }, causeCode: CODE, actionCode: CODE, actualComponent: COMP },
+                orderBy: { reportedAt: 'desc' },
+            });
+            const now = new Date();
+            const logs = rows.length ? await prisma.workLog.findMany({ where: { requestId: { in: rows.map((r) => r.id) } }, select: { requestId: true, userId: true, startedAt: true, endedAt: true } }) : [];
+            const out = rows.map((r) => exportRow(shape(r), manMinutes(logs.filter((l) => l.requestId === r.id), now).totalMin));
+            return sendExcel(res, 'repair_requests', EXPORT_COLUMNS, out);
         } catch (e) {
             return fail(res, e);
         }
@@ -310,14 +332,18 @@ module.exports = {
             // Team incl. people who left (their man-hour stays, spec §7) + where I'm working now.
             const now = new Date();
             const [assignments, logs, mine] = await Promise.all([
-                prisma.assignment.findMany({ where: { requestId: r.id }, include: { user: NAME } }),
+                prisma.assignment.findMany({ where: { requestId: r.id }, include: { user: NAME, assignedBy: NAME } }),
                 prisma.workLog.findMany({ where: { requestId: r.id }, select: { userId: true, startedAt: true, endedAt: true } }),
                 prisma.workLog.findFirst({ where: { userId: actor.id, endedAt: null }, select: { requestId: true, startedAt: true, request: { select: { code: true } } } }),
             ]);
             const team = buildTeam(assignments, logs, now);
             const manHourMin = manMinutes(logs, now).totalMin;
             const myActiveWork = mine ? { requestId: mine.requestId, code: mine.request.code, startedAt: mine.startedAt } : null;
-            return res.send({ result: { ...s, downtime, team, manHourMin, myActiveWork, allowedActions: allowedActions(s, actor) } });
+            // B9b: where the time went, KPI row, one history with team events (utils/repairTimeline)
+            const segments = timeSeg(r, r.statusLogs, now);
+            const timing = repairTiming(r, r.statusLogs, now);
+            const timeline = buildTimeline(r, r.statusLogs, assignments);
+            return res.send({ result: { ...s, downtime, team, manHourMin, myActiveWork, segments, timing, timeline, allowedActions: allowedActions(s, actor) } });
         } catch (e) {
             return fail(res, e);
         }
@@ -488,6 +514,43 @@ module.exports = {
                 machines: machines.map((m) => ({ ...m, ...machineStatus(active.filter((r) => r.machineId === m.id)) })),
                 awaitingConfirm: open.filter((r) => r.status === 'DONE').map((r) => ({ ...r, allowedActions: allowedActions(r, actor) })),
                 today: [...open, ...finished],
+            });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // Leader / supervisor board (B9, spec §10 #6): summary tiles, 4 status columns (queue order,
+    // each card with allowedActions for assign / transfer), and every technician's load.
+    board: async (req, res) => {
+        try {
+            const actor = actorOf(req);
+            const now = new Date();
+            const [rows, techs, logs] = await Promise.all([
+                prisma.repairRequest.findMany({ where: { status: { in: BOARD_STATUSES } }, include: LIST_INCLUDE }),
+                prisma.user.findMany({
+                    where: { status: 'use', roles: { some: { role: { status: 'use', permissions: { some: { permission: { code: 'repair.work' } } } } } } },
+                    select: { id: true, name: true, employeeCode: true, roles: { select: { role: { select: { name: true } } } } },
+                }),
+                prisma.workLog.findMany({ where: { endedAt: null }, select: { userId: true, requestId: true, request: { select: { code: true } } } }),
+            ]);
+            // jobs a technician still holds = open assignments on requests that still need them (not DONE)
+            const memberships = rows
+                .filter((r) => r.status !== 'DONE')
+                .flatMap((r) => r.assignments.map((a) => ({ userId: a.userId, requestId: r.id, role: a.role })));
+            const cards = rows.map((r) => {
+                const s = shape(r);
+                return { ...s, allowedActions: allowedActions(s, actor) };
+            });
+            return res.send({
+                escalateMin: P.ESCALATE_OPEN_MIN,
+                summary: boardSummary(cards, now, P.ESCALATE_OPEN_MIN),
+                columns: boardColumns(cards),
+                technicians: techLoad(
+                    techs.map((u) => ({ id: u.id, name: u.name, employeeCode: u.employeeCode, role: u.roles[0]?.role.name ?? null })),
+                    memberships,
+                    logs.map((l) => ({ userId: l.userId, requestId: l.requestId, code: l.request.code }))
+                ),
             });
         } catch (e) {
             return fail(res, e);

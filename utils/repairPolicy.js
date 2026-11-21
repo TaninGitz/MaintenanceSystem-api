@@ -10,4 +10,5 @@ module.exports = {
     MAX_PHOTOS_PER_STAGE: 5,
     TEXT_OTHER_MAX: 200, // "อื่นๆ" free text for symptom / cause / action
     TEXT_LONG_MAX: 1000, // detail, prevention, reasons
+    ESCALATE_OPEN_MIN: 10, // spec §9 / §15 #1 X (still open) — B9 board highlights OPEN waiting longer; B10 notifies
 };
