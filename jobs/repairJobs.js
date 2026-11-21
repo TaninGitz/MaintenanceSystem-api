@@ -1,0 +1,97 @@
+// Timed repair jobs (B10, spec §9.3 / §6.2 auto-close / §9.2 reminder). Run every minute from
+// server.js (setInterval — user 2026-11-21: no node-cron). Every write is a conditional update on
+// the state it read, so a slow tick, an overlapping tick or a second API instance can't notify
+// twice or close twice. Rules are pure (utils/notifyRules); calendar reads via loadCalendar.
+const prisma = require('../utils/prismaClient');
+const P = require('../utils/repairPolicy');
+const { escalationStep, reminderDue, autoCloseDue } = require('../utils/notifyRules');
+const { notify } = require('../utils/notifier');
+const { loadCalendar } = require('../utils/calendarData');
+const { localDate, dayStatus, netDowntime } = require('../utils/workCalendar');
+
+const INFO = { id: true, code: true, impact: true, status: true, reportedAt: true, lineId: true, departmentId: true, reportedById: true, machine: { select: { code: true } } };
+const ageMin = (from, now) => Math.floor((now.getTime() - new Date(from).getTime()) / 60000);
+
+// OPEN too long → leader (X), supervisor (Y / Line stop at X). Lines off today: Line stops only.
+async function escalate(now) {
+    const open = await prisma.repairRequest.findMany({ where: { status: 'OPEN', escalationLevel: { lt: 2 } }, select: { ...INFO, escalationLevel: true } });
+    const today = localDate(now);
+    const offCache = new Map();
+    const lineOff = async (lineId) => {
+        if (!offCache.has(lineId)) offCache.set(lineId, dayStatus(today, await loadCalendar(prisma, { lineId, from: today, to: today })).off);
+        return offCache.get(lineId);
+    };
+    let sent = 0;
+    for (const r of open) {
+        const step = escalationStep(r, now, P, await lineOff(r.lineId));
+        if (!step.notify.length) continue;
+        sent += await prisma.$transaction(async (tx) => {
+            const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: 'OPEN', escalationLevel: r.escalationLevel }, data: { escalationLevel: step.level } });
+            if (res.count === 0) return 0; // taken or escalated meanwhile
+            const stop = r.impact === 'LINE_STOP';
+            const spec = { to: { roles: step.notify }, type: 'ESCALATE', title: `ยังไม่มีคนรับงาน${stop ? ' · เครื่องหยุด' : ''} ${r.machine.code}`, body: `${r.code} · รอ ${ageMin(r.reportedAt, now)} นาที`, sound: stop };
+            return notify(tx, [spec], { requestId: r.id });
+        });
+    }
+    return sent;
+}
+
+// DONE, nobody confirmed for CONFIRM_REMIND_HOURS → remind the reporting department's leads.
+async function remind(now) {
+    const done = await prisma.repairRequest.findMany({ where: { status: 'DONE', departmentId: { not: null } }, select: { ...INFO, lastDoneAt: true, confirmRemindedAt: true } });
+    let sent = 0;
+    for (const r of done) {
+        if (!reminderDue(r, now, P.CONFIRM_REMIND_HOURS)) continue;
+        sent += await prisma.$transaction(async (tx) => {
+            const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: 'DONE', confirmRemindedAt: r.confirmRemindedAt }, data: { confirmRemindedAt: now } });
+            if (res.count === 0) return 0;
+            const spec = { to: { deptLeads: r.departmentId }, type: 'CONFIRM_REMINDER', title: `รอยืนยันรับเครื่อง ${r.machine.code}`, body: `${r.code} · ซ่อมเสร็จ ${ageMin(r.lastDoneAt, now)} นาทีแล้ว`, sound: false };
+            return notify(tx, [spec], { requestId: r.id });
+        });
+    }
+    return sent;
+}
+
+// DONE with no rework for AUTO_CLOSE_WORK_HOURS of the line's WORKING time → CLOSED by the system
+// (spec §6.2 / §15 #2, #11). The downtime already ended at lastDoneAt, WorkLogs are closed (B7).
+async function autoClose(now) {
+    const done = await prisma.repairRequest.findMany({ where: { status: 'DONE', lastDoneAt: { not: null } }, select: { id: true, code: true, lineId: true, lastDoneAt: true } });
+    let closed = 0;
+    for (const r of done) {
+        const cal = await loadCalendar(prisma, { lineId: r.lineId, from: localDate(r.lastDoneAt), to: localDate(now) });
+        if (!autoCloseDue(netDowntime(r.lastDoneAt, now, cal).netMin, P.AUTO_CLOSE_WORK_HOURS)) continue;
+        closed += await prisma.$transaction(async (tx) => {
+            const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: 'DONE', lastDoneAt: r.lastDoneAt }, data: { status: 'CLOSED', closedAt: now, autoClosed: true } });
+            if (res.count === 0) return 0; // confirmed / reworked meanwhile
+            await tx.repairStatusLog.create({ data: { requestId: r.id, fromStatus: 'DONE', toStatus: 'CLOSED', actorId: null, at: now, note: `ปิดอัตโนมัติ — ไม่มีการตีกลับภายใน ${P.AUTO_CLOSE_WORK_HOURS} ชม. ทำงาน` } });
+            return 1;
+        });
+    }
+    return closed;
+}
+
+async function tick(now = new Date()) {
+    const out = { escalated: await escalate(now), reminded: await remind(now), autoClosed: await autoClose(now) };
+    return out;
+}
+
+// setInterval with an overlap guard: a tick that runs long is never started twice in parallel.
+function start(everyMs = 60_000) {
+    let running = false;
+    const run = async () => {
+        if (running) return;
+        running = true;
+        try {
+            await tick();
+        } catch (e) {
+            console.error('[repairJobs]', e.message);
+        } finally {
+            running = false;
+        }
+    };
+    const timer = setInterval(run, everyMs);
+    setTimeout(run, 5_000); // first pass shortly after boot
+    return () => clearInterval(timer);
+}
+
+module.exports = { tick, start, escalate, remind, autoClose };

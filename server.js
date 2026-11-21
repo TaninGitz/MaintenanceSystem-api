@@ -19,6 +19,8 @@ const componentTypeController = require('./controllers/ComponentTypeController')
 const failureCodeController = require('./controllers/FailureCodeController');
 const calendarController = require('./controllers/CalendarController');
 const repairController = require('./controllers/RepairController');
+const notificationController = require('./controllers/NotificationController');
+const repairJobs = require('./jobs/repairJobs');
 const componentController = require('./controllers/ComponentController');
 const auditLogController = require('./controllers/AuditLogController');
 
@@ -120,6 +122,13 @@ app.post('/api/repair/:id/attachment', authGuard, (req, res) => repairController
 // the log. Tighten to requirePermission('audit.view') alone if you want it audit-only.
 app.get('/api/audit-log/list', authGuard, requireAnyPermission('audit.view', 'role.manage'), (req, res) => auditLogController.list(req, res));
 
+// ---- แจ้งเตือน (B10, spec §9) — own rows only; the front polls every 15 s ----
+app.get('/api/notification/poll', authGuard, (req, res) => notificationController.poll(req, res));
+app.post('/api/notification/read', authGuard, (req, res) => notificationController.read(req, res));
+
 app.listen(PORT, () => {
     console.log(`API Server Running on port ${PORT} ...`);
+    // escalation / confirm reminder / auto-close every minute (B10). JOBS_DISABLED=1 to switch off
+    // (e.g. a second API instance, or tests that drive repairJobs.tick() themselves).
+    if (process.env.JOBS_DISABLED !== '1') repairJobs.start();
 });

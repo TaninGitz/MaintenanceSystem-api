@@ -10,5 +10,9 @@ module.exports = {
     MAX_PHOTOS_PER_STAGE: 5,
     TEXT_OTHER_MAX: 200, // "อื่นๆ" free text for symptom / cause / action
     TEXT_LONG_MAX: 1000, // detail, prevention, reasons
-    ESCALATE_OPEN_MIN: 10, // spec §9 / §15 #1 X (still open) — B9 board highlights OPEN waiting longer; B10 notifies
+    // B10 (spec §15 decided by the user 2026-11-21: the proposed values)
+    ESCALATE_OPEN_MIN: 10, // §9.3 X — OPEN longer → leader (board highlight too); Line stop → supervisor at once
+    ESCALATE_SUP_MIN: 20, // §9.3 Y — OPEN longer → supervisor
+    AUTO_CLOSE_WORK_HOURS: 12, // §6.2 / §15 #2 — DONE without rework for this much WORKING time (§15 #11) → CLOSED
+    CONFIRM_REMIND_HOURS: 2, // §9.2 — DONE waiting this long → remind REQ_LEAD, again every interval
 };

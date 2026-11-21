@@ -85,6 +85,7 @@ model User {
   assignmentsGiven  Assignment[]      @relation("AssignmentAssignedBy")
   repairAttachments Attachment[]
   workLogs          WorkLog[]
+  notifications     Notification[]
 
   @@index([departmentId])
   @@map("users")
@@ -373,6 +374,8 @@ model RepairRequest {
   closedAt            DateTime?
   closedById          Int?
   autoClosed          Boolean           @default(false)
+  escalationLevel     Int               @default(0) // B10: 0 none · 1 leader · 2 supervisor notified (no repeats)
+  confirmRemindedAt   DateTime? // B10: last "still waiting for confirmation" reminder
   reworkCount         Int               @default(0)
   createdAt           DateTime          @default(now())
   updatedAt           DateTime          @updatedAt
@@ -390,6 +393,7 @@ model RepairRequest {
   assignments         Assignment[]
   attachments         Attachment[]
   workLogs            WorkLog[]
+  notifications       Notification[]
 
   @@index([machineId, status])
   @@index([status])
@@ -499,4 +503,24 @@ model AuditLog {
   @@index([entityType, entityId])
   @@index([actorId])
   @@map("audit_logs")
+}
+
+// In-app notifications (B10, spec §9 — no e-mail / LINE). One row per recipient. Polled by the
+// front every 15 s; rules in utils/notifyRules, written through utils/notifier only.
+model Notification {
+  id        Int            @id @default(autoincrement())
+  userId    Int
+  requestId Int?
+  type      String         @db.NVarChar(30)
+  title     String         @db.NVarChar(200)
+  body      String?        @db.NVarChar(1000)
+  sound     Boolean        @default(false) // Line stop — the front beeps
+  readAt    DateTime?
+  createdAt DateTime       @default(now())
+  user      User           @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  request   RepairRequest? @relation(fields: [requestId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([userId, readAt])
+  @@index([userId, id])
+  @@map("notifications")
 }

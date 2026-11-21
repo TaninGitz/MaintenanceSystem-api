@@ -12,6 +12,8 @@ const { boardColumns, boardSummary, techLoad, BOARD_STATUSES } = require('../uti
 const { timeSegments: timeSeg, repairTiming, buildTimeline } = require('../utils/repairTimeline');
 const { listFilter, exportRow, EXPORT_COLUMNS, EXPORT_MAX } = require('../utils/repairListFilter');
 const { sendExcel } = require('../utils/excelHelper');
+const { eventNotifications } = require('../utils/notifyRules');
+const { notify } = require('../utils/notifier');
 const { bangkokDayRange } = require('../utils/dateRange');
 
 // ใบแจ้งซ่อม (B6, spec §6–§8). Every action is guarded by repairFlow.allowedActions (the same
@@ -178,6 +180,7 @@ const ACTIONS = {
         if (closeUserIds.length) await closeAssignments(tx, r.id, closeUserIds, now);
         if (stopWorkUserIds.length) await closeWork(tx, r.id, stopWorkUserIds, now);
         for (const c of create) await tx.assignment.create({ data: { requestId: r.id, userId: c.userId, role: c.role, assignedById: a.id, joinedAt: now } });
+        return { event: { wasOpen: r.status === 'OPEN', newPrimary: tech, oldPrimary: r.primaryTech, keptAsHelper: keepOld } };
     },
 
     start: async (tx, r, a, body, now) => {
@@ -229,6 +232,7 @@ const ACTIONS = {
         const tech = await findTech(tx, body);
         if (r.memberIds.includes(tech.id)) throw new HttpError(400, 'ช่างคนนี้อยู่ในงานแล้ว');
         await tx.assignment.create({ data: { requestId: r.id, userId: tech.id, role: 'HELPER', assignedById: a.id, joinedAt: now } });
+        return { event: { helper: tech } };
     },
 
     removeHelper: async (tx, r, a, body, now) => {
@@ -412,6 +416,13 @@ module.exports = {
                     },
                 });
                 await tx.repairStatusLog.create({ data: { requestId: r.id, fromStatus: null, toStatus: 'OPEN', actorId: actor.id, at: now } });
+                // B10: technicians + leaders (+ supervisors and a sound for a Line stop), same tx
+                const [m, sym] = await Promise.all([
+                    tx.machine.findUnique({ where: { id: machine.id }, select: { code: true } }),
+                    v.symptomCodeId ? tx.failureCode.findUnique({ where: { id: v.symptomCodeId }, select: { name: true } }) : null,
+                ]);
+                const info = { ...r, machine: m, symptom: sym?.name ?? v.symptomOther };
+                await notify(tx, eventNotifications({ type: 'created', request: info }), { requestId: r.id, actorId: actor.id });
                 return r;
             });
             return res.send({ message: 'success', result: { id: created.id, code: created.code } });
@@ -432,7 +443,18 @@ module.exports = {
                 await lockRequest(tx, id); // before reading, so the team checks see the latest rows
                 const r = await loadForAction(tx, id, actor);
                 if (!allowedActions(r, actor).includes(name)) throw new HttpError(403, FORBIDDEN);
-                return ACTIONS[name](tx, r, actor, req.body, now);
+                const out = await ACTIONS[name](tx, r, actor, req.body, now);
+                // B10 (spec §9.2): who hears about it — rules in utils/notifyRules, same tx
+                const specs = eventNotifications({
+                    type: name,
+                    request: { ...r, symptom: r.symptomCode?.name ?? r.symptomOther },
+                    actorName: req.user.name ?? '',
+                    teamIds: r.memberIds,
+                    reason: String(req.body.reason ?? '').trim(),
+                    ...(out?.event ?? {}),
+                });
+                await notify(tx, specs, { requestId: r.id, actorId: actor.id });
+                return Array.isArray(out) ? out : [];
             });
             // stopped = codes of other requests whose WorkLog stopped because work started here
             return res.send({ message: 'success', stopped: Array.isArray(stopped) ? stopped : [] });
