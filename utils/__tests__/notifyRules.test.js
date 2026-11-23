@@ -1,4 +1,4 @@
-const { eventNotifications, escalationStep, reminderDue, autoCloseDue } = require('../notifyRules');
+const { eventNotifications, escalationStep, reminderDue, autoCloseDue, confirmLeads } = require('../notifyRules');
 
 const req = (extra = {}) => ({ id: 9, code: 'MR-2611-0009', impact: 'ABNORMAL', reportedById: 1, departmentId: 10, machine: { code: 'M-PRESS-02' }, symptom: 'เซนเซอร์ไม่ทำงาน', ...extra });
 const to = (list) => list.map((n) => n.to);
@@ -58,8 +58,20 @@ describe('eventNotifications (spec §9.2 — who hears about what)', () => {
         expect(eventNotifications({ type: 'cancel', request: req(), teamIds: [], reason: 'x' })).toEqual([]);
     });
 
-    it('no department → done goes to the reporter only', () => {
+    it('no department and no line owner → done goes to the reporter only', () => {
         expect(to(eventNotifications({ type: 'done', request: req({ departmentId: null }) }))).toEqual([{ userIds: [1] }]);
+    });
+
+    it('B8c: done also reaches the leads of the department owning the line (once when the same)', () => {
+        expect(to(eventNotifications({ type: 'done', request: req({ departmentId: 30, lineDepartmentId: 10 }) }))).toEqual([{ userIds: [1] }, { deptLeads: 30 }, { deptLeads: 10 }]);
+        expect(to(eventNotifications({ type: 'done', request: req({ lineDepartmentId: 10 }) }))).toEqual([{ userIds: [1] }, { deptLeads: 10 }]);
+        expect(to(eventNotifications({ type: 'done', request: req({ departmentId: null, lineDepartmentId: 10 }) }))).toEqual([{ userIds: [1] }, { deptLeads: 10 }]);
+    });
+
+    it('B8c: confirmLeads = reporting department + line owner, nulls and duplicates dropped', () => {
+        expect(confirmLeads({ departmentId: 30, lineDepartmentId: 10 })).toEqual([{ deptLeads: 30 }, { deptLeads: 10 }]);
+        expect(confirmLeads({ departmentId: 10, lineDepartmentId: 10 })).toEqual([{ deptLeads: 10 }]);
+        expect(confirmLeads({ departmentId: null, lineDepartmentId: null })).toEqual([]);
     });
 });
 

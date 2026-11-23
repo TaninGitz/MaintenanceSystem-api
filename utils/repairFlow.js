@@ -33,6 +33,10 @@ const ACTION_TARGET = {
 
 const has = (actor, code) => (actor.permissions instanceof Set ? actor.permissions.has(code) : (actor.permissions ?? []).includes(code));
 const sameDept = (r, actor) => actor.departmentId != null && actor.departmentId === r.departmentId;
+// request.lineDepartmentId = the department owning the request's line (now, not a snapshot)
+const lineOfMyDept = (r, actor) => actor.departmentId != null && r.lineDepartmentId === actor.departmentId;
+// B8c (user 2026-11-23): the reporting department's lead OR the line owner's lead accepts the machine
+const confirmer = (r, a) => has(a, 'repair.confirm') && (sameDept(r, a) || lineOfMyDept(r, a));
 
 const inJob = (r, a) => (r.memberIds ?? []).includes(a.id);
 const isPrimary = (r, a) => r.primaryTechId === a.id;
@@ -47,8 +51,9 @@ const RULES = {
     hold: (r, a) => has(a, 'repair.work') && isPrimary(r, a),
     resume: (r, a) => has(a, 'repair.work') && inJob(r, a),
     done: (r, a) => has(a, 'repair.work') && isPrimary(r, a),
-    confirm: (r, a) => has(a, 'repair.confirm') && sameDept(r, a),
-    rework: (r, a) => has(a, 'repair.confirm') && sameDept(r, a),
+    confirm: confirmer,
+    rework: confirmer,
+    // cancel stays with the reporting department (B8c, user 2026-11-23)
     cancel: (r, a) =>
         has(a, 'repair.cancel.any') ||
         (has(a, 'repair.cancel.dept') && sameDept(r, a)) ||
@@ -68,9 +73,7 @@ function allowedActions(request, actor) {
 }
 
 // view.dept = requests reported by my department OR on a line my department owns (B8 line
-// screen, user 2026-11-21). request.lineDepartmentId = the request's line's department.
-// Confirm / rework stay with the reporting department (sameDept) — spec §6.2.
-const lineOfMyDept = (r, actor) => actor.departmentId != null && r.lineDepartmentId === actor.departmentId;
+// screen, user 2026-11-21). Confirm / rework follow the same two departments since B8c.
 
 function canView(request, actor) {
     return (

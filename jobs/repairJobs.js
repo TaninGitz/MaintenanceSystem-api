@@ -4,7 +4,7 @@
 // twice or close twice. Rules are pure (utils/notifyRules); calendar reads via loadCalendar.
 const prisma = require('../utils/prismaClient');
 const P = require('../utils/repairPolicy');
-const { escalationStep, reminderDue, autoCloseDue } = require('../utils/notifyRules');
+const { escalationStep, reminderDue, autoCloseDue, confirmLeads } = require('../utils/notifyRules');
 const { notify } = require('../utils/notifier');
 const { loadCalendar } = require('../utils/calendarData');
 const { localDate, dayStatus, netDowntime } = require('../utils/workCalendar');
@@ -36,17 +36,23 @@ async function escalate(now) {
     return sent;
 }
 
-// DONE, nobody confirmed for CONFIRM_REMIND_HOURS → remind the reporting department's leads.
+// DONE, nobody confirmed for CONFIRM_REMIND_HOURS → remind everyone who may confirm: leads of the
+// reporting department + of the department owning the line (B8c, notifyRules.confirmLeads).
 async function remind(now) {
-    const done = await prisma.repairRequest.findMany({ where: { status: 'DONE', departmentId: { not: null } }, select: { ...INFO, lastDoneAt: true, confirmRemindedAt: true } });
+    const done = await prisma.repairRequest.findMany({
+        where: { status: 'DONE' },
+        select: { ...INFO, lastDoneAt: true, confirmRemindedAt: true, line: { select: { departmentId: true } } },
+    });
     let sent = 0;
     for (const r of done) {
-        if (!reminderDue(r, now, P.CONFIRM_REMIND_HOURS)) continue;
+        const leads = confirmLeads({ departmentId: r.departmentId, lineDepartmentId: r.line?.departmentId });
+        if (!leads.length || !reminderDue(r, now, P.CONFIRM_REMIND_HOURS)) continue;
         sent += await prisma.$transaction(async (tx) => {
             const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: 'DONE', confirmRemindedAt: r.confirmRemindedAt }, data: { confirmRemindedAt: now } });
             if (res.count === 0) return 0;
-            const spec = { to: { deptLeads: r.departmentId }, type: 'CONFIRM_REMINDER', title: `รอยืนยันรับเครื่อง ${r.machine.code}`, body: `${r.code} · ซ่อมเสร็จ ${ageMin(r.lastDoneAt, now)} นาทีแล้ว`, sound: false };
-            return notify(tx, [spec], { requestId: r.id });
+            const body = `${r.code} · ซ่อมเสร็จ ${ageMin(r.lastDoneAt, now)} นาทีแล้ว`;
+            const specs = leads.map((to) => ({ to, type: 'CONFIRM_REMINDER', title: `รอยืนยันรับเครื่อง ${r.machine.code}`, body, sound: false }));
+            return notify(tx, specs, { requestId: r.id });
         });
     }
     return sent;

@@ -143,8 +143,24 @@ describe('canView', () => {
         expect(canView(req('OPEN', { departmentId: 30, reportedById: 50, lineDepartmentId: null }), { ...REQ, departmentId: null })).toBe(false);
     });
 
-    it('B8: seeing a line request does not grant confirm — still the reporting department (spec §6.2)', () => {
-        expect(acts(req('DONE', { departmentId: 30, reportedById: 50, lineDepartmentId: 10, primaryTechId: 5 }), LEAD)).toEqual([]);
+    it('B8c: the lead of the department owning the line confirms / reworks too (user 2026-11-23)', () => {
+        // maintenance (dept 30) reported it on a line of dept 10
+        const onMyLine = (status) => req(status, { departmentId: 30, reportedById: 50, lineDepartmentId: 10, primaryTechId: 5 });
+        expect(acts(onMyLine('DONE'), LEAD)).toEqual(['confirm', 'rework']);
+        expect(acts(onMyLine('DONE'), LEAD_OTHER_DEPT)).toEqual([]);
+        expect(acts(onMyLine('DONE'), REQ)).toEqual([]); // view.dept alone is not repair.confirm
+        // the reporting department's lead still can
+        expect(acts(onMyLine('DONE'), { ...LEAD, id: 33, departmentId: 30 })).toEqual(['confirm', 'rework']);
+        // reporter without a department → the line owner still confirms
+        expect(acts(req('DONE', { departmentId: null, reportedById: 50, lineDepartmentId: 10, primaryTechId: 5 }), LEAD)).toEqual(['confirm', 'rework']);
+        // a lead without a department never matches a null line department
+        expect(acts(req('DONE', { departmentId: null, reportedById: 50, lineDepartmentId: null, primaryTechId: 5 }), { ...LEAD, departmentId: null })).toEqual([]);
+    });
+
+    it('B8c: cancelling stays with the reporting department (user 2026-11-23)', () => {
+        const r = req('OPEN', { departmentId: 30, reportedById: 50, lineDepartmentId: 10 });
+        expect(acts(r, LEAD)).toEqual([]);
+        expect(acts({ ...r, status: 'ASSIGNED', primaryTechId: 5 }, LEAD)).toEqual([]);
     });
 });
 

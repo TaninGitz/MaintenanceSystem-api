@@ -4,7 +4,7 @@
 // to = { roles: [...] }      every active user with that role
 //    | { userIds: [...] }    those users
 //    | { deptLeads: deptId } REQUESTER_LEAD users of that department
-// request = { id, code, impact, reportedById, departmentId, machine: { code }, symptom }
+// request = { id, code, impact, reportedById, departmentId, lineDepartmentId, machine: { code }, symptom }
 
 const n = (to, type, title, body, sound = false) => ({ to, type, title, body, sound });
 
@@ -32,11 +32,8 @@ function eventNotifications(e) {
         }
         case 'addHelper':
             return [n({ userIds: [e.helper.id] }, 'HELPER_ADDED', `ถูกเพิ่มเป็นผู้ช่วย ${m}`, r.code)];
-        case 'done': {
-            const out = [n({ userIds: [r.reportedById] }, 'DONE', `ซ่อมเสร็จ ${m} — รอยืนยัน`, r.code)];
-            if (r.departmentId != null) out.push(n({ deptLeads: r.departmentId }, 'DONE', `ซ่อมเสร็จ ${m} — รอยืนยัน`, r.code));
-            return out;
-        }
+        case 'done':
+            return [r.reportedById != null ? { userIds: [r.reportedById] } : null, ...confirmLeads(r)].filter(Boolean).map((to) => n(to, 'DONE', `ซ่อมเสร็จ ${m} — รอยืนยัน`, r.code));
         case 'rework':
             return [n({ userIds: e.teamIds }, 'REWORK', `ถูกตีกลับ ${m}`, `${r.code} · ${e.reason}`), n({ roles: ['LEADER'] }, 'REWORK', `ถูกตีกลับ ${m}`, `${r.code} · ${e.reason}`)];
         case 'hold':
@@ -75,4 +72,10 @@ function reminderDue(r, now, hours) {
 // workingMin = minutes since the last DONE that fall on the line's working days (spec §15 #11).
 const autoCloseDue = (workingMin, hours) => workingMin >= hours * 60;
 
-module.exports = { eventNotifications, escalationStep, reminderDue, autoCloseDue };
+// Who may confirm / rework a DONE request (repairFlow B8c) as recipient specs: REQ_LEAD of the
+// reporting department + of the department owning the line (lineDepartmentId), each once.
+function confirmLeads(r) {
+    return [...new Set([r.departmentId, r.lineDepartmentId].filter((d) => d != null))].map((d) => ({ deptLeads: d }));
+}
+
+module.exports = { eventNotifications, escalationStep, reminderDue, autoCloseDue, confirmLeads };
