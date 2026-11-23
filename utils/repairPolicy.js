@@ -15,4 +15,6 @@ module.exports = {
     ESCALATE_SUP_MIN: 20, // §9.3 Y — OPEN longer → supervisor
     AUTO_CLOSE_WORK_HOURS: 12, // §6.2 / §15 #2 — DONE without rework for this much WORKING time (§15 #11) → CLOSED
     CONFIRM_REMIND_HOURS: 2, // §9.2 — DONE waiting this long → remind REQ_LEAD, again every interval
+    // B11 (user 2026-11-23): report "Response เกินเป้า" = taken more than this after reporting, every impact
+    RESPONSE_TARGET_MIN: 10,
 };

@@ -20,6 +20,7 @@ const failureCodeController = require('./controllers/FailureCodeController');
 const calendarController = require('./controllers/CalendarController');
 const repairController = require('./controllers/RepairController');
 const notificationController = require('./controllers/NotificationController');
+const reportController = require('./controllers/ReportController');
 const repairJobs = require('./jobs/repairJobs');
 const componentController = require('./controllers/ComponentController');
 const auditLogController = require('./controllers/AuditLogController');
@@ -116,6 +117,10 @@ app.post('/api/repair/create', authGuard, requirePermission('repair.create'), (r
 app.get('/api/repair/:id', authGuard, (req, res) => repairController.get(req, res));
 app.post('/api/repair/:id/action', authGuard, (req, res) => repairController.action(req, res));
 app.post('/api/repair/:id/attachment', authGuard, (req, res) => repairController.upload(req, res));
+
+// ---- รายงาน / KPI (B11) — scope (all / own department) is applied inside utils/repairReport.reportFilter
+app.get('/api/report/summary', authGuard, requireAnyPermission('report.view.dept', 'report.view.all'), (req, res) => reportController.summary(req, res));
+app.get('/api/report/export', authGuard, requireAnyPermission('report.view.dept', 'report.view.all'), (req, res) => reportController.export(req, res));
 
 // ---- AuditLogController (generic audit trail — see utils/auditLog.js) --------
 // requireAnyPermission demo: allow either the dedicated audit.view or a manage role to read
