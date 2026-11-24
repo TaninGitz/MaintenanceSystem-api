@@ -14,6 +14,7 @@ const { UPLOAD_ROOT } = require('./utils/storageProvider');
 const authController = require('./controllers/AuthController');
 const departmentController = require('./controllers/DepartmentController');
 const userController = require('./controllers/UserController');
+const cardController = require('./controllers/CardController');
 const lineController = require('./controllers/LineController');
 const machineController = require('./controllers/MachineController');
 const componentTypeController = require('./controllers/ComponentTypeController');
@@ -56,6 +57,11 @@ app.post('/api/user/create', authGuard, requirePermission('user.manage'), (req, 
 app.put('/api/user/update', authGuard, requirePermission('user.manage'), (req, res) => userController.update(req, res));
 app.put('/api/user/status', authGuard, requirePermission('user.manage'), (req, res) => userController.setStatus(req, res));
 app.post('/api/user/:id/reset-password', authGuard, requirePermission('user.manage'), (req, res) => userController.resetPassword(req, res));
+// B12b — cards + login history (user.manage); rules in utils/cardAdmin
+app.get('/api/user/:id/cards', authGuard, requirePermission('user.manage'), (req, res) => cardController.list(req, res));
+app.post('/api/user/:id/cards', authGuard, requirePermission('user.manage'), (req, res) => cardController.bind(req, res));
+app.put('/api/card/:id/revoke', authGuard, requirePermission('user.manage'), (req, res) => cardController.revoke(req, res));
+app.get('/api/login-log', authGuard, requirePermission('user.manage'), (req, res) => cardController.loginLog(req, res));
 
 // ---- Master: แผนก / ไลน์ (B3) ---------------------------------------------------
 // Mount pattern: authGuard first, then requirePermission('<resource>.manage').
