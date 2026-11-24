@@ -19,4 +19,6 @@ module.exports = {
     RESPONSE_TARGET_MIN: 10,
     // B7c (user 2026-11-24): a WorkLog open this long = forgotten "stop" → the job ends it at startedAt + this
     WORKLOG_AUTO_CUT_HOURS: 8,
+    // B11-later (user 2026-11-24, spec §11): machine › component failing this often in one month = "เสียซ้ำ"
+    REPEAT_FAILURE_MIN: 3,
 };

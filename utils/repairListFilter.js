@@ -99,4 +99,4 @@ function exportRow(r, manHourMin) {
     };
 }
 
-module.exports = { listFilter, exportRow, fmtDateTime, EXPORT_COLUMNS, EXPORT_MAX };
+module.exports = { listFilter, exportRow, fmtDateTime, EXPORT_COLUMNS, EXPORT_MAX, STATUS_TH };

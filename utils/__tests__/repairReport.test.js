@@ -297,7 +297,7 @@ describe('exportSheets', () => {
             manHour: [{ user: { id: 1, name: 'ช่าง A', employeeCode: 'T1' }, minutes: 90, jobs: 2 }],
         };
         const s = exportSheets(summary);
-        expect(s.map((x) => x.name)).toEqual(['KPI', 'Downtime ตามเครื่อง', 'Downtime ตามไลน์', 'Downtime ตามแผนก', 'Pareto อาการ', 'Pareto สาเหตุ', 'Pareto การแก้ไข', 'Man-hour']);
+        expect(s.map((x) => x.name).slice(0, 8)).toEqual(['KPI', 'Downtime ตามเครื่อง', 'Downtime ตามไลน์', 'Downtime ตามแผนก', 'Pareto อาการ', 'Pareto สาเหตุ', 'Pareto การแก้ไข', 'Man-hour']);
         expect(s[0].rows).toContainEqual({ label: 'Downtime รวม (นาที)', value: 60 });
         expect(s[0].rows).toContainEqual({ label: 'ช่วงวันที่', value: '01/Nov/2026 – 30/Nov/2026' });
         expect(s[1].rows[0]).toEqual({ code: 'M-PRESS-01', name: 'Press 1', count: 1, downtimeMin: 60, downtimeHr: 1 });

@@ -16,7 +16,8 @@
 const P = require('./repairPolicy');
 const { bangkokDayRange } = require('./dateRange');
 const { manMinutes } = require('./repairTeam');
-const { fmtDateTime } = require('./repairListFilter');
+const { fmtDateTime, STATUS_TH } = require('./repairListFilter');
+const { localDate } = require('./workCalendar');
 
 const posInt = (v) => (/^\d+$/.test(String(v ?? '')) && Number(v) > 0 ? Number(v) : null);
 const NOTHING = { id: -1 };
@@ -147,6 +148,134 @@ function manHourByTech(logs, now) {
         .sort((a, b) => b.minutes - a.minutes || String(a.user?.employeeCode ?? '').localeCompare(String(b.user?.employeeCode ?? '')));
 }
 
+// ---- B11-later (user 2026-11-24) ----
+
+// MTBF period: both dates required (Bangkok days), the end capped at now; only for Line stop.
+// query = the report query → { ok, start, end } | { ok: false, reason: NEED_RANGE | IMPACT | FUTURE }
+function mtbfPeriod(query, now) {
+    if (P.IMPACTS.includes(query.impact) && query.impact !== 'LINE_STOP') return { ok: false, reason: 'IMPACT' };
+    if (!query.from || !query.to) return { ok: false, reason: 'NEED_RANGE' };
+    const range = bangkokDayRange(query.from, query.to);
+    if (!range.ok) return { ok: false, reason: 'NEED_RANGE' };
+    const start = range.value.gte;
+    const end = range.value.lt > now ? now : range.value.lt;
+    if (end <= start) return { ok: false, reason: 'FUTURE' };
+    return { ok: true, start, end };
+}
+
+// Machines MTBF covers: active machines in the report's scope + filters (department = line owner).
+function machineScope(query, actor) {
+    const and = [{ status: 'use' }];
+    const perms = actor.permissions ?? [];
+    if (!perms.includes('report.view.all')) {
+        and.push(perms.includes('report.view.dept') && actor.departmentId != null ? { line: { departmentId: actor.departmentId } } : NOTHING);
+    }
+    const lineId = posInt(query.lineId);
+    if (lineId) and.push({ lineId });
+    const machineId = posInt(query.machineId);
+    if (machineId) and.push({ id: machineId });
+    const departmentId = posInt(query.departmentId);
+    if (departmentId) and.push({ line: { departmentId } });
+    return { AND: and };
+}
+
+// spec §8.1: (planned working time − net downtime) ÷ failures. Failure = a Line stop (not cancelled);
+// downtime = downtimeNetMin of the finished ones (same as MTTR). Every machine in scope counts, also
+// ones that never failed; a machine outside the list that failed in scope (inactive now) is added.
+// machines = [{ id, code, name, line{id,...} }] · plannedByLine = { [lineId]: working minutes }
+function mtbf(machines, rows, plannedByLine) {
+    const per = new Map();
+    const add = (m, line) => {
+        if (!per.has(m.id)) per.set(m.id, { id: m.id, code: m.code, name: m.name, line: line ? { id: line.id, code: line.code, name: line.name } : null, plannedMin: plannedByLine[line?.id] ?? 0, failures: 0, downtimeMin: 0 });
+        return per.get(m.id);
+    };
+    for (const m of machines) add(m, m.line);
+    for (const r of counted(rows)) {
+        if (r.impact !== 'LINE_STOP') continue;
+        const m = add(r.machine, r.line);
+        m.failures += 1;
+        if (r.lastDoneAt) m.downtimeMin += r.downtimeNetMin ?? 0;
+    }
+    const byMachine = [...per.values()].map((m) => ({ ...m, mtbfMin: m.failures ? Math.round(Math.max(0, m.plannedMin - m.downtimeMin) / m.failures) : null }));
+    byMachine.sort((a, b) => (a.mtbfMin ?? Infinity) - (b.mtbfMin ?? Infinity) || b.failures - a.failures || a.code.localeCompare(b.code));
+    const sum = (k) => byMachine.reduce((s, m) => s + m[k], 0);
+    const plannedMin = sum('plannedMin');
+    const downtimeMin = sum('downtimeMin');
+    const failures = sum('failures');
+    return { plannedMin, downtimeMin, failures, machines: byMachine.length, mtbfMin: failures ? Math.round(Math.max(0, plannedMin - downtimeMin) / failures) : null, byMachine };
+}
+
+// component = { id, name, parentId, parent{ id, name, parentId, parent{...} } } (tree ≤ 3 levels)
+function componentPath(c) {
+    const names = [];
+    for (let x = c; x; x = x.parent) names.unshift(x.name);
+    return names.join(' › ');
+}
+const comp = (c) => ({ id: c.id, name: c.name, path: componentPath(c) });
+const monthOf = (d) => localDate(new Date(d)).slice(0, 7);
+
+// Same machine › component failing ≥ minCount times in one Bangkok month (every impact). The actual
+// component, else the reported one (not repaired yet); requests without either are left out.
+function repeatFailures(rows, minCount) {
+    const groups = new Map();
+    for (const r of counted(rows)) {
+        const c = r.actualComponent ?? r.reportedComponent;
+        if (!c) continue;
+        const month = monthOf(r.reportedAt);
+        const key = `${r.machine.id}|${c.id}|${month}`;
+        const g = groups.get(key) ?? { month, machine: pick(r.machine), component: comp(c), count: 0, codes: [] };
+        g.count += 1;
+        g.codes.push(r.code);
+        groups.set(key, g);
+    }
+    return [...groups.values()]
+        .filter((g) => g.count >= minCount)
+        .sort((a, b) => b.month.localeCompare(a.month) || b.count - a.count || a.machine.code.localeCompare(b.machine.code));
+}
+
+// Reported vs actual component (spec §11), repaired requests only. near = the reporter picked the
+// parent / grandparent of the real one (the group they could see) — not counted as wrong.
+const ACCURACY_TOP = 10;
+function componentAccuracy(rows) {
+    const out = { total: 0, exact: 0, near: 0, different: 0, unspecified: 0 };
+    const pairs = new Map();
+    for (const r of counted(rows)) {
+        const a = r.actualComponent;
+        if (!a) continue;
+        out.total += 1;
+        const rep = r.reportedComponent;
+        if (!rep) out.unspecified += 1;
+        else if (rep.id === a.id) out.exact += 1;
+        else if (rep.id === a.parentId || rep.id === a.parent?.parentId) out.near += 1;
+        else {
+            out.different += 1;
+            const key = `${r.machine.id}|${rep.id}|${a.id}`;
+            const p = pairs.get(key) ?? { machine: pick(r.machine), reported: comp(rep), actual: comp(a), count: 0 };
+            p.count += 1;
+            pairs.set(key, p);
+        }
+    }
+    const pct = out.total ? Object.fromEntries(['exact', 'near', 'different', 'unspecified'].map((k) => [k, round1((out[k] / out.total) * 100)])) : null;
+    const topMismatches = [...pairs.values()]
+        .sort((a, b) => b.count - a.count || a.machine.code.localeCompare(b.machine.code) || a.reported.path.localeCompare(b.reported.path))
+        .slice(0, ACCURACY_TOP);
+    return { ...out, pct, topMismatches };
+}
+
+// Open work right now (not the report period). row + statusSince = when it entered its status.
+const BACKLOG_TOP = 10;
+function backlog(rows, now) {
+    const open = rows.filter((r) => P.ACTIVE_STATUSES.includes(r.status));
+    const ageOf = (t) => Math.max(0, Math.floor((now.getTime() - new Date(t).getTime()) / 60000));
+    const items = open.map((r) => ({ id: r.id, code: r.code, status: r.status, impact: r.impact, machine: pick(r.machine), line: pick(r.line), reportedAt: r.reportedAt, ageMin: ageOf(r.reportedAt), inStatusMin: ageOf(r.statusSince ?? r.reportedAt) }));
+    const byStatus = P.ACTIVE_STATUSES.map((status) => {
+        const m = items.filter((i) => i.status === status).map((i) => i.inStatusMin);
+        return m.length ? { status, count: m.length, avgMin: Math.round(m.reduce((a, b) => a + b, 0) / m.length), maxMin: Math.max(...m) } : null;
+    }).filter(Boolean);
+    const oldest = [...items].sort((a, b) => b.ageMin - a.ageMin || a.code.localeCompare(b.code)).slice(0, BACKLOG_TOP);
+    return { total: items.length, byStatus, oldest };
+}
+
 // ---- Excel (one workbook, a sheet per section) ----
 const day = (s) => (s ? fmtDateTime(new Date(`${s}T00:00:00+07:00`)).slice(0, 11) : '');
 const hours = (m) => round1(m / 60);
@@ -182,6 +311,12 @@ function exportSheets(s) {
         { label: `Response เกินเป้า ${k.targetMin} นาที (ใบ)`, value: k.responseOver },
         { label: 'ในนั้น: ยังไม่มีคนรับ (ใบ)', value: k.waitingOver },
     ];
+    // B11-later sections (absent in summaries built before them)
+    const mt = s.mtbf;
+    if (mt) {
+        kpiRows.push({ label: 'MTBF (นาที)', value: mt.available ? (mt.mtbfMin ?? 'ไม่มีการเสีย') : MTBF_REASON[mt.reason] });
+        if (mt.available) kpiRows.push({ label: 'MTBF (ชม.)', value: mt.mtbfMin == null ? '' : hours(mt.mtbfMin) }, { label: 'MTBF: ครั้งที่เสีย (Line stop)', value: mt.failures }, { label: 'MTBF: เวลาทำงานตามแผน (ชม.)', value: hours(mt.plannedMin) });
+    }
     const dtRows = (list, fallback) => list.map((x) => ({ code: x.code ?? '', name: x.name ?? fallback, count: x.count, downtimeMin: x.downtimeMin, downtimeHr: hours(x.downtimeMin) }));
     const paretoRows = (p) => p.items.map((x) => ({ code: x.code ?? '', name: x.other ? 'อื่นๆ (พิมพ์เอง)' : x.name, count: x.count, pct: x.pct, cumPct: x.cumPct }));
     return [
@@ -203,7 +338,72 @@ function exportSheets(s) {
             ],
             rows: s.manHour.map((m) => ({ employeeCode: m.user?.employeeCode ?? '', name: m.user?.name ?? '', jobs: m.jobs, minutes: m.minutes, hours: hours(m.minutes) })),
         },
+        ...(mt ? laterSheets(s) : []),
     ];
 }
 
-module.exports = { reportFilter, kpi, downtimeBy, componentBreakdown, pareto, manHourByTech, exportSheets };
+const MTBF_REASON = { NEED_RANGE: 'ต้องเลือกช่วงวันที่ครบ', IMPACT: 'คิดเฉพาะ Line stop', FUTURE: 'ช่วงวันที่ยังไม่เริ่ม' };
+
+function laterSheets(s) {
+    const a = s.accuracy;
+    const pctOf = (k) => (a.pct ? a.pct[k] : '');
+    return [
+        {
+            name: 'MTBF ตามเครื่อง',
+            columns: [
+                { header: 'เครื่อง', key: 'code', width: 14 },
+                { header: 'ชื่อ', key: 'name', width: 22 },
+                { header: 'ไลน์', key: 'line', width: 10 },
+                { header: 'ครั้งที่เสีย', key: 'failures', width: 12 },
+                { header: 'เวลาทำงานตามแผน (ชม.)', key: 'plannedHr', width: 22 },
+                { header: 'Downtime สุทธิ (นาที)', key: 'downtimeMin', width: 20 },
+                { header: 'MTBF (นาที)', key: 'mtbfMin', width: 14 },
+                { header: 'MTBF (ชม.)', key: 'mtbfHr', width: 12 },
+            ],
+            rows: s.mtbf.available
+                ? s.mtbf.byMachine.map((m) => ({ code: m.code, name: m.name, line: m.line?.code ?? '', failures: m.failures, plannedHr: hours(m.plannedMin), downtimeMin: m.downtimeMin, mtbfMin: m.mtbfMin ?? 'ไม่มีการเสีย', mtbfHr: m.mtbfMin == null ? '' : hours(m.mtbfMin) }))
+                : [],
+        },
+        {
+            name: 'จุดที่เสียซ้ำ',
+            columns: [
+                { header: 'เดือน', key: 'month', width: 10 },
+                { header: 'เครื่อง', key: 'machine', width: 14 },
+                { header: 'Component', key: 'component', width: 34 },
+                { header: `จำนวนครั้ง (≥ ${s.repeat.minCount})`, key: 'count', width: 16 },
+                { header: 'เลขใบ', key: 'codes', width: 60 },
+            ],
+            rows: s.repeat.groups.map((g) => ({ month: g.month, machine: g.machine.code, component: g.component.path, count: g.count, codes: g.codes.join(', ') })),
+        },
+        {
+            name: 'งานค้าง',
+            columns: [
+                { header: 'เลขใบ', key: 'code', width: 16 },
+                { header: 'สถานะ', key: 'status', width: 12 },
+                { header: 'สถานะ (ไทย)', key: 'statusTh', width: 20 },
+                { header: 'เครื่อง', key: 'machine', width: 14 },
+                { header: 'ไลน์', key: 'line', width: 10 },
+                { header: 'ค้างมา (นาที)', key: 'ageMin', width: 14 },
+                { header: 'อยู่สถานะนี้ (นาที)', key: 'inStatusMin', width: 18 },
+            ],
+            rows: s.backlog.oldest.map((o) => ({ code: o.code, status: o.status, statusTh: STATUS_TH[o.status] ?? o.status, machine: o.machine.code, line: o.line.code ?? '', ageMin: o.ageMin, inStatusMin: o.inStatusMin })),
+        },
+        {
+            name: 'จุดที่แจ้งเทียบจุดจริง',
+            columns: [
+                { header: 'กลุ่ม / คู่ที่ต่างกัน (เครื่อง · แจ้ง → จริง)', key: 'label', width: 60 },
+                { header: 'จำนวน', key: 'count', width: 10 },
+                { header: '%', key: 'pct', width: 8 },
+            ],
+            rows: [
+                { label: 'ตรงกัน', count: a.exact, pct: pctOf('exact') },
+                { label: 'ใกล้เคียง (แจ้งระดับแม่)', count: a.near, pct: pctOf('near') },
+                { label: 'ต่างกัน', count: a.different, pct: pctOf('different') },
+                { label: 'ผู้แจ้งไม่ได้ระบุ', count: a.unspecified, pct: pctOf('unspecified') },
+                ...a.topMismatches.map((p) => ({ label: `${p.machine.code} · ${p.reported.path} → ${p.actual.path}`, count: p.count, pct: '' })),
+            ],
+        },
+    ];
+}
+
+module.exports = { reportFilter, kpi, downtimeBy, componentBreakdown, pareto, manHourByTech, exportSheets, mtbfPeriod, machineScope, mtbf, repeatFailures, componentAccuracy, backlog };

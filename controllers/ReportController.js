@@ -1,6 +1,8 @@
 const prisma = require('../utils/prismaClient');
 const P = require('../utils/repairPolicy');
-const { reportFilter, kpi, downtimeBy, componentBreakdown, pareto, manHourByTech, exportSheets } = require('../utils/repairReport');
+const { reportFilter, kpi, downtimeBy, componentBreakdown, pareto, manHourByTech, exportSheets, mtbfPeriod, machineScope, mtbf, repeatFailures, componentAccuracy, backlog } = require('../utils/repairReport');
+const { loadCalendar } = require('../utils/calendarData');
+const { localDate, netDowntime } = require('../utils/workCalendar');
 const { sendExcelWorkbook } = require('../utils/excelHelper');
 
 // รายงาน / KPI (B11, spec §11). Counting lives in utils/repairReport; this only loads rows.
@@ -9,8 +11,11 @@ const REPORT_MAX = 20000; // requests per report — narrow the period beyond th
 
 const actorOf = (req) => ({ id: req.user.sub, departmentId: req.user.departmentId ?? null, permissions: req.user.permissions ?? [] });
 const SLIM = { select: { id: true, code: true, name: true } };
+// B11-later: the component with its parent chain (tree ≤ 3 levels) for "parent › child" paths
+const COMP_TREE = { select: { id: true, name: true, parentId: true, parent: { select: { id: true, name: true, parentId: true, parent: { select: { id: true, name: true } } } } } };
 const ROW_SELECT = {
     id: true,
+    code: true,
     status: true,
     impact: true,
     reportedAt: true,
@@ -22,7 +27,8 @@ const ROW_SELECT = {
     actionOther: true,
     machine: SLIM,
     line: { select: { id: true, code: true, name: true, department: SLIM } },
-    actualComponent: { select: { id: true, name: true } },
+    actualComponent: COMP_TREE,
+    reportedComponent: COMP_TREE,
     symptomCode: SLIM,
     causeCode: SLIM,
     actionCode: SLIM,
@@ -36,7 +42,8 @@ class HttpError extends Error {
 }
 
 async function buildSummary(req) {
-    const f = reportFilter(req.query, actorOf(req));
+    const actor = actorOf(req);
+    const f = reportFilter(req.query, actor);
     if (!f.ok) throw new HttpError(400, f.message);
     const where = { AND: f.value };
     const total = await prisma.repairRequest.count({ where });
@@ -58,7 +65,41 @@ async function buildSummary(req) {
         components: componentBreakdown(rows),
         pareto: { SYMPTOM: pareto(rows, 'SYMPTOM'), CAUSE: pareto(rows, 'CAUSE'), ACTION: pareto(rows, 'ACTION') },
         manHour: manHourByTech(logs, now),
+        mtbf: await buildMtbf(req, actor, rows, now),
+        repeat: { minCount: P.REPEAT_FAILURE_MIN, groups: repeatFailures(rows, P.REPEAT_FAILURE_MIN) },
+        accuracy: componentAccuracy(rows),
+        backlog: await buildBacklog(req, actor, now),
     };
+}
+
+// MTBF (B11-later): machines in scope + planned working minutes per line from its calendar.
+async function buildMtbf(req, actor, rows, now) {
+    const period = mtbfPeriod(req.query, now);
+    if (!period.ok) return { available: false, reason: period.reason };
+    const machines = await prisma.machine.findMany({ where: machineScope(req.query, actor), select: { id: true, code: true, name: true, line: { select: { id: true, code: true, name: true } } } });
+    const lineIds = new Set([...machines.map((m) => m.line?.id), ...rows.map((r) => r.line?.id)].filter((x) => x != null));
+    const from = localDate(period.start);
+    const to = localDate(new Date(period.end.getTime() - 1));
+    const plannedByLine = {};
+    for (const lineId of lineIds) {
+        const cal = await loadCalendar(prisma, { lineId, from, to });
+        plannedByLine[lineId] = netDowntime(period.start, period.end, cal).netMin;
+    }
+    return { available: true, start: period.start, end: period.end, ...mtbf(machines, rows, plannedByLine) };
+}
+
+// Backlog (B11-later): open requests right now — scope + filters, NOT the date range.
+async function buildBacklog(req, actor, now) {
+    const f = reportFilter({ ...req.query, from: '', to: '' }, actor);
+    const open = await prisma.repairRequest.findMany({
+        where: { AND: [...f.value, { status: { in: P.ACTIVE_STATUSES } }] },
+        select: {
+            id: true, code: true, status: true, impact: true, reportedAt: true,
+            machine: SLIM, line: { select: { id: true, code: true, name: true } },
+            statusLogs: { orderBy: { id: 'desc' }, take: 1, select: { at: true } },
+        },
+    });
+    return { asOf: now, ...backlog(open.map(({ statusLogs, ...r }) => ({ ...r, statusSince: statusLogs[0]?.at ?? null })), now) };
 }
 
 function fail(res, e) {
