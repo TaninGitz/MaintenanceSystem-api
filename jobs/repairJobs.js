@@ -8,6 +8,7 @@ const { escalationStep, reminderDue, autoCloseDue, confirmLeads } = require('../
 const { notify } = require('../utils/notifier');
 const { loadCalendar } = require('../utils/calendarData');
 const { localDate, dayStatus, netDowntime } = require('../utils/workCalendar');
+const { autoCutDue, autoCutAt } = require('../utils/workLogEdit');
 
 const INFO = { id: true, code: true, impact: true, status: true, reportedAt: true, lineId: true, departmentId: true, reportedById: true, machine: { select: { code: true } } };
 const ageMin = (from, now) => Math.floor((now.getTime() - new Date(from).getTime()) / 60000);
@@ -76,8 +77,32 @@ async function autoClose(now) {
     return closed;
 }
 
+// B7c: a WorkLog open for WORKLOG_AUTO_CUT_HOURS = forgotten "stop" (no shifts) → end it at
+// startedAt + X (not now — a late tick must not add hours), flag autoCut, tell the technician +
+// leaders to check the time. The request stays IN_PROGRESS; whoever really is still on it starts again.
+async function cutStaleWorkLogs(now) {
+    const H = P.WORKLOG_AUTO_CUT_HOURS;
+    const stale = await prisma.workLog.findMany({
+        where: { endedAt: null, startedAt: { lte: new Date(now.getTime() - H * 3600 * 1000) } },
+        select: { id: true, userId: true, requestId: true, startedAt: true, endedAt: true, user: { select: { name: true } }, request: { select: { code: true, machine: { select: { code: true } } } } },
+    });
+    let cut = 0;
+    for (const l of stale) {
+        if (!autoCutDue(l, now, H)) continue;
+        cut += await prisma.$transaction(async (tx) => {
+            const res = await tx.workLog.updateMany({ where: { id: l.id, endedAt: null }, data: { endedAt: autoCutAt(l, H), autoCut: true } });
+            if (res.count === 0) return 0; // stopped meanwhile
+            const body = `${l.request.code} · ${l.user.name} · เปิดค้างเกิน ${H} ชม. — กรุณาตรวจเวลา`;
+            const title = `ตัดเวลาทำงานอัตโนมัติ ${l.request.machine.code}`;
+            await notify(tx, [{ to: { userIds: [l.userId] }, type: 'WORKLOG_AUTO_CUT', title, body, sound: false }, { to: { roles: ['LEADER'] }, type: 'WORKLOG_AUTO_CUT', title, body, sound: false }], { requestId: l.requestId });
+            return 1;
+        });
+    }
+    return cut;
+}
+
 async function tick(now = new Date()) {
-    const out = { escalated: await escalate(now), reminded: await remind(now), autoClosed: await autoClose(now) };
+    const out = { escalated: await escalate(now), reminded: await remind(now), autoClosed: await autoClose(now), workLogsCut: await cutStaleWorkLogs(now) };
     return out;
 }
 
@@ -100,4 +125,4 @@ function start(everyMs = 60_000) {
     return () => clearInterval(timer);
 }
 
-module.exports = { tick, start, escalate, remind, autoClose };
+module.exports = { tick, start, escalate, remind, autoClose, cutStaleWorkLogs };

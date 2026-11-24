@@ -17,4 +17,6 @@ module.exports = {
     CONFIRM_REMIND_HOURS: 2, // §9.2 — DONE waiting this long → remind REQ_LEAD, again every interval
     // B11 (user 2026-11-23): report "Response เกินเป้า" = taken more than this after reporting, every impact
     RESPONSE_TARGET_MIN: 10,
+    // B7c (user 2026-11-24): a WorkLog open this long = forgotten "stop" → the job ends it at startedAt + this
+    WORKLOG_AUTO_CUT_HOURS: 8,
 };

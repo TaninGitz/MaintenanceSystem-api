@@ -84,7 +84,8 @@ model User {
   assignments       Assignment[]      @relation("AssignmentUser")
   assignmentsGiven  Assignment[]      @relation("AssignmentAssignedBy")
   repairAttachments Attachment[]
-  workLogs          WorkLog[]
+  workLogs          WorkLog[]         @relation("WorkLogUser")
+  workLogsEdited    WorkLog[]         @relation("WorkLogEditedBy")
   notifications     Notification[]
 
   @@index([departmentId])
@@ -448,8 +449,14 @@ model WorkLog {
   userId    Int
   startedAt DateTime
   endedAt   DateTime?
-  request   RepairRequest @relation(fields: [requestId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  user      User          @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  // B7c: cut by the job at startedAt + WORKLOG_AUTO_CUT_HOURS / last manual edit (full history in AuditLog)
+  autoCut    Boolean       @default(false)
+  editedAt   DateTime?
+  editedById Int?
+  editNote   String?       @db.NVarChar(200)
+  request    RepairRequest @relation(fields: [requestId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  user       User          @relation("WorkLogUser", fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  editedBy   User?         @relation("WorkLogEditedBy", fields: [editedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([requestId])
   @@index([userId])

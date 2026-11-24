@@ -15,6 +15,7 @@ const { sendExcel } = require('../utils/excelHelper');
 const { eventNotifications } = require('../utils/notifyRules');
 const { notify } = require('../utils/notifier');
 const { bangkokDayRange } = require('../utils/dateRange');
+const { canEditWorkLogs, validateEndEdit } = require('../utils/workLogEdit');
 
 // ใบแจ้งซ่อม (B6, spec §6–§8). Every action is guarded by repairFlow.allowedActions (the same
 // list the UI gets), every status change is a conditional update (WHERE status = <from>) +
@@ -114,6 +115,11 @@ async function move(tx, r, to, actorId, { data = {}, note = null, at = undefined
     if (res.count === 0) throw new HttpError(409, STALE);
     await tx.repairStatusLog.create({ data: { requestId: r.id, fromStatus: r.status, toStatus: to, actorId, note, at } });
 }
+
+const WORK_LOG_SELECT = {
+    id: true, userId: true, startedAt: true, endedAt: true, autoCut: true, editedAt: true, editNote: true,
+    editedBy: { select: { name: true } },
+};
 
 const lockRequest = (tx, id) => tx.$executeRaw`UPDATE [dbo].[repair_requests] SET [status] = [status] WHERE [id] = ${id}`;
 
@@ -337,7 +343,7 @@ module.exports = {
             const now = new Date();
             const [assignments, logs, mine] = await Promise.all([
                 prisma.assignment.findMany({ where: { requestId: r.id }, include: { user: NAME, assignedBy: NAME } }),
-                prisma.workLog.findMany({ where: { requestId: r.id }, select: { userId: true, startedAt: true, endedAt: true } }),
+                prisma.workLog.findMany({ where: { requestId: r.id }, orderBy: { startedAt: 'asc' }, select: WORK_LOG_SELECT }),
                 prisma.workLog.findFirst({ where: { userId: actor.id, endedAt: null }, select: { requestId: true, startedAt: true, request: { select: { code: true } } } }),
             ]);
             const team = buildTeam(assignments, logs, now);
@@ -347,7 +353,9 @@ module.exports = {
             const segments = timeSeg(r, r.statusLogs, now);
             const timing = repairTiming(r, r.statusLogs, now);
             const timeline = buildTimeline(r, r.statusLogs, assignments);
-            return res.send({ result: { ...s, downtime, team, manHourMin, myActiveWork, segments, timing, timeline, allowedActions: allowedActions(s, actor) } });
+            // B7c: every time block (badges autoCut / edited) + whether I may shorten them
+            const workLogs = logs.map(({ editedBy, ...l }) => ({ ...l, editedByName: editedBy?.name ?? null }));
+            return res.send({ result: { ...s, downtime, team, manHourMin, myActiveWork, segments, timing, timeline, workLogs, canEditLogs: canEditWorkLogs(actor), allowedActions: allowedActions(s, actor) } });
         } catch (e) {
             return fail(res, e);
         }
@@ -458,6 +466,38 @@ module.exports = {
             });
             // stopped = codes of other requests whose WorkLog stopped because work started here
             return res.send({ message: 'success', stopped: Array.isArray(stopped) ? stopped : [] });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // B7c: PUT /api/repair/:id/work-log/:logId — shorten one WorkLog's end (forgotten "stop"). body { endedAt, note }. repair.assign,
+    // any status (CLOSED too — it is usually spotted in the report). Locks the request row like the
+    // actions; the write is conditional on the endedAt read here (the job / openWork elsewhere may
+    // close an open log without this lock) → 409. Audited in the same tx.
+    editWorkLog: async (req, res) => {
+        try {
+            const actor = actorOf(req);
+            if (!canEditWorkLogs(actor)) throw new HttpError(403, FORBIDDEN);
+            const id = parseInt(req.params.id) || 0;
+            const logId = parseInt(req.params.logId) || 0;
+            const now = new Date();
+            await prisma.$transaction(async (tx) => {
+                await lockRequest(tx, id);
+                const r = await loadForAction(tx, id, actor);
+                const log = await tx.workLog.findFirst({ where: { id: logId, requestId: r.id }, select: { id: true, userId: true, startedAt: true, endedAt: true, user: { select: { name: true } } } });
+                if (!log) throw new HttpError(404, 'ไม่พบบันทึกเวลานี้');
+                const input = validateEndEdit(log, req.body, now);
+                if (!input.ok) throw new HttpError(400, input.message);
+                const { endedAt, note } = input.value;
+                const upd = await tx.workLog.updateMany({ where: { id: log.id, endedAt: log.endedAt }, data: { endedAt, editedAt: now, editedById: actor.id, editNote: note } });
+                if (upd.count === 0) throw new HttpError(409, 'บันทึกเวลานี้ถูกเปลี่ยนโดยผู้อื่นแล้ว กรุณาโหลดใหม่');
+                await logAudit(tx, {
+                    entityType: 'WorkLog', entityId: log.id, action: 'update', actorId: actor.id,
+                    changes: { request: { from: null, to: r.code }, technician: { from: null, to: log.user.name }, endedAt: { from: log.endedAt, to: endedAt }, note: { from: null, to: note } },
+                });
+            });
+            return res.send({ message: 'success' });
         } catch (e) {
             return fail(res, e);
         }

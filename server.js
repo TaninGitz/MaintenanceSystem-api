@@ -117,6 +117,7 @@ app.post('/api/repair/create', authGuard, requirePermission('repair.create'), (r
 app.get('/api/repair/:id', authGuard, (req, res) => repairController.get(req, res));
 app.post('/api/repair/:id/action', authGuard, (req, res) => repairController.action(req, res));
 app.post('/api/repair/:id/attachment', authGuard, (req, res) => repairController.upload(req, res));
+app.put('/api/repair/:id/work-log/:logId', authGuard, requirePermission('repair.assign'), (req, res) => repairController.editWorkLog(req, res)); // B7c shorten end time
 
 // ---- รายงาน / KPI (B11) — scope (all / own department) is applied inside utils/repairReport.reportFilter
 app.get('/api/report/summary', authGuard, requireAnyPermission('report.view.dept', 'report.view.all'), (req, res) => reportController.summary(req, res));
