@@ -13,6 +13,7 @@ const { UPLOAD_ROOT } = require('./utils/storageProvider');
 
 const authController = require('./controllers/AuthController');
 const departmentController = require('./controllers/DepartmentController');
+const userController = require('./controllers/UserController');
 const lineController = require('./controllers/LineController');
 const machineController = require('./controllers/MachineController');
 const componentTypeController = require('./controllers/ComponentTypeController');
@@ -48,6 +49,13 @@ app.post('/api/auth/card-login', cardLoginLimiter, (req, res) => authController.
 app.post('/api/auth/refresh', (req, res) => authController.refresh(req, res));
 app.post('/api/auth/logout', (req, res) => authController.logout(req, res));
 app.post('/api/auth/change-password', authGuard, (req, res) => authController.changePassword(req, res));
+
+// ---- ผู้ใช้ (B12a) — user.manage (ADMIN) for everything; rules in utils/userInput -------------
+app.get('/api/user/list', authGuard, requirePermission('user.manage'), (req, res) => userController.list(req, res));
+app.post('/api/user/create', authGuard, requirePermission('user.manage'), (req, res) => userController.create(req, res));
+app.put('/api/user/update', authGuard, requirePermission('user.manage'), (req, res) => userController.update(req, res));
+app.put('/api/user/status', authGuard, requirePermission('user.manage'), (req, res) => userController.setStatus(req, res));
+app.post('/api/user/:id/reset-password', authGuard, requirePermission('user.manage'), (req, res) => userController.resetPassword(req, res));
 
 // ---- Master: แผนก / ไลน์ (B3) ---------------------------------------------------
 // Mount pattern: authGuard first, then requirePermission('<resource>.manage').
