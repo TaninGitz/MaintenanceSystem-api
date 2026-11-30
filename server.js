@@ -105,6 +105,13 @@ app.put('/api/component/update', authGuard, requirePermission('master.manage'), 
 app.put('/api/component/status', authGuard, requirePermission('master.manage'), (req, res) => componentController.setStatus(req, res));
 app.post('/api/component/copy', authGuard, requirePermission('master.manage'), (req, res) => componentController.copy(req, res));
 
+// ---- แม่แบบ Component ต่อรุ่น (B14b) — same tree handlers, owner = model ----
+app.get('/api/model-template/list', authGuard, (req, res) => componentController.template.list(req, res));
+app.post('/api/model-template/create', authGuard, requirePermission('master.manage'), (req, res) => componentController.template.create(req, res));
+app.put('/api/model-template/update', authGuard, requirePermission('master.manage'), (req, res) => componentController.template.update(req, res));
+app.put('/api/model-template/status', authGuard, requirePermission('master.manage'), (req, res) => componentController.template.setStatus(req, res));
+app.post('/api/model-template/from-machine', authGuard, requirePermission('master.manage'), (req, res) => componentController.template.fromMachine(req, res));
+
 // ---- Master: Failure code (B4c) — no delete, only deactivate ----------------------
 app.get('/api/failure-code/list', authGuard, (req, res) => failureCodeController.list(req, res));
 app.post('/api/failure-code/create', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.create(req, res));

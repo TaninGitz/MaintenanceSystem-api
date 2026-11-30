@@ -238,8 +238,31 @@ model MachineModel {
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
   machines  Machine[]
+  templates ComponentTemplate[]
 
   @@map("machine_models")
+}
+
+// แม่แบบ Component ต่อรุ่น (B14b, spec §5.1 ComponentTemplate): the same tree as Component (≤ 3 levels,
+// no delete, deactivating a node deactivates its subtree — utils/componentTree), owned by a model.
+// A new machine of the model gets a copy of the active template; editing the template never changes
+// machines already made (user 2026-11-30).
+model ComponentTemplate {
+  id              Int                 @id @default(autoincrement())
+  modelId         Int
+  parentId        Int?
+  name            String              @db.NVarChar(100)
+  componentTypeId Int?
+  status          String              @default("use") @db.NVarChar(10) // use, inactive
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  model           MachineModel        @relation(fields: [modelId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  parent          ComponentTemplate?  @relation("TemplateTree", fields: [parentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  children        ComponentTemplate[] @relation("TemplateTree")
+  componentType   ComponentType?      @relation(fields: [componentTypeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([modelId])
+  @@map("component_templates")
 }
 
 // ประเภท Component (B4b) — Valve, Motor, Cylinder ... Failure codes hang off it (B4c).
@@ -252,6 +275,7 @@ model ComponentType {
   components   Component[]
   failureCodes ComponentTypeFailureCode[]
   spareParts   ComponentTypeSparePart[]
+  templates    ComponentTemplate[]
 
   @@map("component_types")
 }

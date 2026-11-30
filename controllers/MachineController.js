@@ -1,6 +1,7 @@
 const prisma = require('../utils/prismaClient');
 const { logAudit } = require('../utils/auditLog');
 const { validateMachineInput } = require('../utils/masterInput');
+const { TREE_STORES, copyTree } = require('../utils/componentCopy');
 
 // เครื่องจักร master (B4a, spec §5.1). Write = master.manage (SUP + ADMIN); read = any
 // signed-in user (request form, QR landing, filters). No delete: repair history references
@@ -9,7 +10,8 @@ const DUPLICATE = 'รหัสเครื่องนี้มีอยู่�
 const STALE = 'ข้อมูลนี้ถูกแก้ไขโดยผู้อื่นแล้ว กรุณาโหลดใหม่';
 const LINE_INCLUDE = {
     line: { select: { id: true, code: true, name: true, status: true, department: { select: { id: true, code: true, name: true, status: true } } } },
-    model: { select: { id: true, name: true, status: true } }, // B14a รุ่นเครื่อง
+    // B14a รุ่นเครื่อง (+ B14b: active template nodes, for "ใช้แม่แบบของรุ่น")
+    model: { select: { id: true, name: true, status: true, _count: { select: { templates: { where: { status: 'use' } } } } } },
 };
 const BAD_MODEL = 'ไม่พบรุ่นเครื่อง หรือถูกปิดใช้งาน';
 
@@ -68,9 +70,14 @@ module.exports = {
             if (!lineId) return res.status(400).send({ message: 'กรุณาเลือกไลน์' });
             if (!(await modelAllowed(input.value.modelId))) return res.status(400).send({ message: BAD_MODEL });
 
-            const created = await prisma.machine.create({ data: { ...input.value, lineId, status: 'use' } });
-            await logAudit(prisma, { entityType: 'Machine', entityId: created.id, action: 'create', actorId: req.user?.sub, after: created });
-            return res.send({ message: 'success', result: { id: created.id } });
+            // B14b: a machine of a model starts with a copy of the model's active template (same tx)
+            const out = await prisma.$transaction(async (tx) => {
+                const created = await tx.machine.create({ data: { ...input.value, lineId, status: 'use' } });
+                const copied = created.modelId ? await copyTree(tx, TREE_STORES.template, created.modelId, TREE_STORES.component, created.id) : 0;
+                await logAudit(tx, { entityType: 'Machine', entityId: created.id, action: 'create', actorId: req.user?.sub, after: { ...created, ...(copied ? { componentsFromTemplate: copied } : {}) } });
+                return { id: created.id, componentsFromTemplate: copied };
+            });
+            return res.send({ message: 'success', result: out });
         } catch (e) {
             if (e.code === 'P2002') return res.status(400).send({ message: DUPLICATE });
             return res.status(500).send({ message: e.message });

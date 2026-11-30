@@ -16,9 +16,10 @@ module.exports = {
             const rows = await prisma.machineModel.findMany({
                 where: req.query.includeInactive === '1' ? {} : { status: 'use' },
                 orderBy: { name: 'asc' },
-                include: { _count: { select: { machines: true } } },
+                include: { _count: { select: { machines: true, templates: { where: { status: 'use' } } } } },
             });
-            return res.send({ results: rows.map(({ _count, ...m }) => ({ ...m, machineCount: _count.machines })) });
+            // templateCount = active template nodes (B14b)
+            return res.send({ results: rows.map(({ _count, ...m }) => ({ ...m, machineCount: _count.machines, templateCount: _count.templates })) });
         } catch (e) {
             return res.status(500).send({ message: e.message });
         }
