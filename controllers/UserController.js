@@ -2,6 +2,8 @@ const bcrypt = require('bcryptjs');
 const prisma = require('../utils/prismaClient');
 const { logAudit } = require('../utils/auditLog');
 const { validateUserInput, guardUserChange, tempPassword, sameRoles } = require('../utils/userInput');
+const { IMPORT_MAX, TEMPLATE_COLUMNS, parseImportRows, importSummary } = require('../utils/userImport');
+const { sendExcel, workbookBase64, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
 
 // ผู้ใช้ (B12a, spec §4.2–§4.3). Routes: user.manage (ADMIN). Rules in utils/userInput (pure).
 // - never delete: status 'use' / 'inactive'; the employee code is the login id, never reused
@@ -62,6 +64,53 @@ const hashTemp = async () => {
     const plain = tempPassword();
     return { plain, hash: await bcrypt.hash(plain, 10) };
 };
+
+// ---- import (B12c) -----------------------------------------------------------------------------
+// Everything parseImportRows needs, read in one go (codes / department codes compared lower-case:
+// SQL Server is case-insensitive, so the DB would treat "e01" and "E01" as the same anyway).
+async function importContext(client) {
+    const [users, departments, cards] = await Promise.all([
+        client.user.findMany({ select: { employeeCode: true } }),
+        client.department.findMany({ where: { status: 'use' }, select: { id: true, code: true } }),
+        client.employeeCard.findMany({ where: { status: 'active' }, select: { cardNo: true, user: { select: { employeeCode: true, name: true } } } }),
+    ]);
+    return {
+        existingCodes: new Set(users.map((u) => u.employeeCode.toLowerCase())),
+        departments: new Map(departments.map((d) => [d.code.toLowerCase(), { id: d.id, code: d.code }])),
+        cardHolders: new Map(cards.map((c) => [c.cardNo, { employeeCode: c.user.employeeCode, name: c.user.name }])),
+    };
+}
+
+class RowError extends Error {}
+
+// One new user in its own transaction, re-checked under it (the preview may be minutes old, and
+// another admin may have added the code / bound the card since). Returns the plain temp password.
+async function createImported(r, actorId, roleIdOf) {
+    const pw = await hashTemp(); // bcrypt outside the transaction
+    await prisma.$transaction(async (tx) => {
+        if (await tx.user.findFirst({ where: { employeeCode: r.employeeCode }, select: { id: true } })) throw new RowError('มีในระบบแล้ว (เพิ่งถูกเพิ่ม) — ไม่แก้ไข');
+        if (r.departmentId && !(await tx.department.findFirst({ where: { id: r.departmentId, status: 'use' }, select: { id: true } }))) throw new RowError(`ไม่พบแผนก ${r.departmentCode} (หรือถูกลบแล้ว)`);
+        if (r.cardNo) {
+            const holder = await tx.employeeCard.findFirst({ where: { cardNo: r.cardNo, status: 'active' }, select: { user: { select: { employeeCode: true, name: true } } } });
+            if (holder) throw new RowError(`บัตรนี้ใช้งานอยู่กับ ${holder.user.employeeCode} · ${holder.user.name}`);
+        }
+        const u = await tx.user.create({ data: { employeeCode: r.employeeCode, name: r.name, departmentId: r.departmentId, status: 'use' } });
+        await tx.userRole.createMany({ data: r.roles.map((name) => ({ userId: u.id, roleId: roleIdOf(name) })) });
+        await tx.authCredential.create({ data: { userId: u.id, passwordHash: pw.hash, mustChangePassword: true } });
+        await logAudit(tx, { entityType: 'User', entityId: u.id, action: 'create', actorId, after: { employeeCode: u.employeeCode, name: u.name, departmentId: u.departmentId, roles: r.roles.join(', '), source: 'import' } });
+        if (r.cardNo) {
+            const c = await tx.employeeCard.create({ data: { userId: u.id, cardNo: r.cardNo, status: 'active' } });
+            await logAudit(tx, { entityType: 'EmployeeCard', entityId: c.id, action: 'create', actorId, after: { userId: u.id, cardNo: r.cardNo, source: 'import' } });
+        }
+    });
+    return pw.plain;
+}
+
+const PASSWORD_COLUMNS = [
+    { header: 'รหัสพนักงาน', key: 'employeeCode', width: 16 },
+    { header: 'ชื่อ', key: 'name', width: 28 },
+    { header: 'รหัสผ่านชั่วคราว', key: 'password', width: 18 },
+];
 
 module.exports = {
     // ?q= (code / name) &status=use|inactive &departmentId= &role=
@@ -201,6 +250,59 @@ module.exports = {
                 await logAudit(tx, { entityType: 'User', entityId: id, action: 'update', actorId: req.user.sub, changes: { password: { from: null, to: 'reset (รหัสชั่วคราว)' } } });
             });
             return res.send({ message: 'success', result: { tempPassword: pw.plain } });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+    // GET /api/user/import/template — the header row + one example row
+    importTemplate: async (req, res) => {
+        try {
+            return sendExcel(res, 'นำเข้าผู้ใช้', TEMPLATE_COLUMNS, [{ employeeCode: 'E0001', name: 'ตัวอย่าง ชื่อ-นามสกุล', department: 'PROD1', roles: 'ผู้แจ้งซ่อม', cardNo: '0012345678' }]);
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // POST /api/user/import[?dryRun=1] (multipart "file") — preview, or create the 'new' rows. Bad rows
+    // are reported and skipped (user 2026-11-30). Temp passwords come back once as an .xlsx (base64);
+    // they are never stored or logged.
+    importUsers: async (req, res) => {
+        try {
+            const file = req.files?.file;
+            if (!file) throw new HttpError(400, 'กรุณาเลือกไฟล์ Excel');
+            let raw;
+            try {
+                raw = await readExcelUploadRows(file);
+            } catch {
+                throw new HttpError(400, 'อ่านไฟล์ไม่ได้ (รองรับเฉพาะ .xlsx)');
+            }
+            const input = raw
+                .map((v, i) => ({ row: i + 2, employeeCode: cellValue(v[1]), name: cellValue(v[2]), department: cellValue(v[3]), roles: cellValue(v[4]), cardNo: cellValue(v[5]) }))
+                .filter((r) => [r.employeeCode, r.name, r.department, r.roles, r.cardNo].some((x) => x != null && String(x).trim() !== ''));
+            if (!input.length) throw new HttpError(400, 'ไม่พบข้อมูลในไฟล์');
+            if (input.length > IMPORT_MAX) throw new HttpError(400, `ไฟล์มี ${input.length} แถว เกิน ${IMPORT_MAX} แถว — กรุณาแบ่งไฟล์`);
+
+            const rows = parseImportRows(input, await importContext(prisma));
+            if (req.query.dryRun === '1') return res.send({ summary: importSummary(rows), rows });
+
+            const roleRows = await prisma.role.findMany({ where: { status: 'use' }, select: { id: true, name: true } });
+            const roleIdOf = (name) => {
+                const role = roleRows.find((x) => x.name === name); // exact match in JS (SQL ignores case)
+                if (!role) throw new RowError(`Role ${name} ถูกปิดใช้งาน`);
+                return role.id;
+            };
+            const credentials = [];
+            for (const r of rows.filter((x) => x.status === 'new')) {
+                try {
+                    credentials.push({ employeeCode: r.employeeCode, name: r.name, password: await createImported(r, req.user.sub, roleIdOf) });
+                } catch (e) {
+                    if (!(e instanceof RowError) && e?.code !== 'P2002') throw e;
+                    r.status = 'error'; // P2002 = the code / card was taken in the same instant
+                    r.message = e instanceof RowError ? e.message : 'รหัสพนักงานหรือเลขบัตรเพิ่งถูกใช้ — ไม่ได้นำเข้า';
+                }
+            }
+            const passwordFile = credentials.length ? await workbookBase64([{ name: 'รหัสชั่วคราว', columns: PASSWORD_COLUMNS, rows: credentials }]) : null;
+            return res.send({ summary: importSummary(rows), rows, passwordFile });
         } catch (e) {
             return fail(res, e);
         }

@@ -54,6 +54,8 @@ app.post('/api/auth/change-password', authGuard, (req, res) => authController.ch
 
 // ---- ผู้ใช้ (B12a) — user.manage (ADMIN) for everything; rules in utils/userInput -------------
 app.get('/api/user/list', authGuard, requirePermission('user.manage'), (req, res) => userController.list(req, res));
+app.get('/api/user/import/template', authGuard, requirePermission('user.manage'), (req, res) => userController.importTemplate(req, res));
+app.post('/api/user/import', authGuard, requirePermission('user.manage'), (req, res) => userController.importUsers(req, res)); // B12c ?dryRun=1 = preview
 app.post('/api/user/create', authGuard, requirePermission('user.manage'), (req, res) => userController.create(req, res));
 app.put('/api/user/update', authGuard, requirePermission('user.manage'), (req, res) => userController.update(req, res));
 app.put('/api/user/status', authGuard, requirePermission('user.manage'), (req, res) => userController.setStatus(req, res));
