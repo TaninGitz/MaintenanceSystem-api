@@ -1,6 +1,5 @@
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
-const { idleTimeoutMs, refreshExpiresAt } = require('./sessionPolicy');
 
 const ACCESS_TOKEN_EXPIRES_IN = '15m';
 
@@ -22,26 +21,27 @@ function hashToken(token) {
 
 // Refresh token — the raw value goes to an httpOnly cookie, only the HASH is stored in
 // the DB (so a DB leak can't be replayed). Rotated on every refresh, and each rotation
-// slides the expiry to now + idle timeout of the login method (utils/sessionPolicy).
-function generateRefreshToken(loginMethod) {
+// slides the expiry to now + idle timeout of the login method (`idleMs` from
+// utils/sessionPolicy.idleTimeoutMs with the loaded system settings — B12d).
+function generateRefreshToken(idleMs, now = new Date()) {
     const token = crypto.randomBytes(64).toString('hex');
     return {
         token,
         tokenHash: hashToken(token),
-        expiresAt: refreshExpiresAt(loginMethod),
+        expiresAt: new Date(now.getTime() + idleMs),
     };
 }
 
 const REFRESH_COOKIE_NAME = 'refreshToken';
 const REFRESH_COOKIE_PATH = '/api/auth';
 
-function refreshCookieOptions(loginMethod) {
+function refreshCookieOptions(idleMs) {
     return {
         httpOnly: true,
         sameSite: 'lax',
         secure: process.env.NODE_ENV === 'production', // HTTPS-only in prod
         path: REFRESH_COOKIE_PATH,
-        maxAge: idleTimeoutMs(loginMethod),
+        maxAge: idleMs,
     };
 }
 

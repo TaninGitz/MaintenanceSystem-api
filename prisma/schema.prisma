@@ -487,6 +487,21 @@ model RepairCodeCounter {
 }
 
 // ============================================================================
+//  SYSTEM SETTINGS (B12d) — key/value, one row per setting the admin changed. Keys, ranges and
+//  defaults live in utils/settingDefs (a missing row = default); read only via utils/settings.load.
+//  updatedById is a loose int (no FK), like AuditLog.actorId. Changes are audited as SystemSetting.
+// ============================================================================
+
+model SystemSetting {
+  key         String   @id @db.NVarChar(64)
+  value       Int
+  updatedAt   DateTime @updatedAt
+  updatedById Int?
+
+  @@map("system_settings")
+}
+
+// ============================================================================
 //  AUDIT TRAIL — generic "who changed what, when" log. Reuse as-is.
 //  Deliberately has NO FK relation to any entity or to User: `actorId`/`entityId`
 //  are loose ints. Why:

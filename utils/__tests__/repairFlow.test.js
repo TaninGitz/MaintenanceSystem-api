@@ -189,33 +189,43 @@ describe('validateStoppedAt (spec §8.2)', () => {
     const now = new Date('2026-11-20T10:00:00Z');
 
     it('accepts now and up to 12 h back', () => {
-        expect(validateStoppedAt('2026-11-20T10:00:00Z', { now })).toEqual({ ok: true, value: new Date('2026-11-20T10:00:00Z') });
-        expect(validateStoppedAt('2026-11-19T22:00:00Z', { now }).ok).toBe(true);
+        expect(validateStoppedAt('2026-11-20T10:00:00Z', { now, maxBackHours: 12 })).toEqual({ ok: true, value: new Date('2026-11-20T10:00:00Z') });
+        expect(validateStoppedAt('2026-11-19T22:00:00Z', { now, maxBackHours: 12 }).ok).toBe(true);
     });
 
     it('rejects > 12 h back, the future, garbage', () => {
-        expect(validateStoppedAt('2026-11-19T21:59:00Z', { now })).toEqual({ ok: false, message: 'เวลาเครื่องหยุดย้อนได้ไม่เกิน 12 ชม.' });
-        expect(validateStoppedAt('2026-11-20T10:05:00Z', { now })).toEqual({ ok: false, message: 'เวลาเครื่องหยุดต้องไม่เป็นเวลาในอนาคต' });
-        expect(validateStoppedAt('xx', { now })).toEqual({ ok: false, message: 'เวลาเครื่องหยุดไม่ถูกต้อง' });
-        expect(validateStoppedAt(undefined, { now }).ok).toBe(false);
+        expect(validateStoppedAt('2026-11-19T21:59:00Z', { now, maxBackHours: 12 })).toEqual({ ok: false, message: 'เวลาเครื่องหยุดย้อนได้ไม่เกิน 12 ชม.' });
+        expect(validateStoppedAt('2026-11-20T10:05:00Z', { now, maxBackHours: 12 })).toEqual({ ok: false, message: 'เวลาเครื่องหยุดต้องไม่เป็นเวลาในอนาคต' });
+        expect(validateStoppedAt('xx', { now, maxBackHours: 12 })).toEqual({ ok: false, message: 'เวลาเครื่องหยุดไม่ถูกต้อง' });
+        expect(validateStoppedAt(undefined, { now, maxBackHours: 12 }).ok).toBe(false);
+    });
+
+    it('the limit is the system setting STOPPED_AT_MAX_BACK_HOURS (B12d)', () => {
+        expect(validateStoppedAt('2026-11-19T21:59:00Z', { now, maxBackHours: 24 }).ok).toBe(true);
+        expect(validateStoppedAt('2026-11-20T07:59:00Z', { now, maxBackHours: 2 })).toEqual({ ok: false, message: 'เวลาเครื่องหยุดย้อนได้ไม่เกิน 2 ชม.' });
+        expect(validateStoppedAt('2026-11-20T08:00:00Z', { now, maxBackHours: 2 }).ok).toBe(true);
+    });
+
+    it('throws without maxBackHours rather than allowing any age', () => {
+        expect(() => validateStoppedAt('2026-11-20T10:00:00Z', { now })).toThrow();
     });
 
     it('a device clock up to 2 min ahead is clamped to now', () => {
-        expect(validateStoppedAt('2026-11-20T10:01:30Z', { now })).toEqual({ ok: true, value: now });
+        expect(validateStoppedAt('2026-11-20T10:01:30Z', { now, maxBackHours: 12 })).toEqual({ ok: true, value: now });
     });
 
     it('not before the previous Line-stop DONE on the same machine', () => {
         const prevDoneAt = new Date('2026-11-20T08:00:00Z');
-        expect(validateStoppedAt('2026-11-20T07:59:00Z', { now, prevDoneAt }).ok).toBe(false);
-        expect(validateStoppedAt('2026-11-20T07:59:00Z', { now, prevDoneAt }).message).toMatch(/^ห้ามก่อนเวลาซ่อมเสร็จของใบก่อนหน้า/);
-        expect(validateStoppedAt('2026-11-20T08:00:00Z', { now, prevDoneAt }).ok).toBe(true);
+        expect(validateStoppedAt('2026-11-20T07:59:00Z', { now, prevDoneAt, maxBackHours: 12 }).ok).toBe(false);
+        expect(validateStoppedAt('2026-11-20T07:59:00Z', { now, prevDoneAt, maxBackHours: 12 }).message).toMatch(/^ห้ามก่อนเวลาซ่อมเสร็จของใบก่อนหน้า/);
+        expect(validateStoppedAt('2026-11-20T08:00:00Z', { now, prevDoneAt, maxBackHours: 12 }).ok).toBe(true);
     });
 
     it('same minute as the previous DONE (datetime-local has no seconds) → clamped to it', () => {
         const prevDoneAt = new Date('2026-11-20T08:00:25Z');
-        expect(validateStoppedAt('2026-11-20T08:00:00Z', { now, prevDoneAt })).toEqual({ ok: true, value: prevDoneAt });
-        expect(validateStoppedAt('2026-11-20T07:59:30Z', { now, prevDoneAt }).ok).toBe(true); // < 60 s before
-        expect(validateStoppedAt('2026-11-20T07:59:25Z', { now, prevDoneAt }).ok).toBe(false); // a full minute before
+        expect(validateStoppedAt('2026-11-20T08:00:00Z', { now, prevDoneAt, maxBackHours: 12 })).toEqual({ ok: true, value: prevDoneAt });
+        expect(validateStoppedAt('2026-11-20T07:59:30Z', { now, prevDoneAt, maxBackHours: 12 }).ok).toBe(true); // < 60 s before
+        expect(validateStoppedAt('2026-11-20T07:59:25Z', { now, prevDoneAt, maxBackHours: 12 }).ok).toBe(false); // a full minute before
     });
 });
 

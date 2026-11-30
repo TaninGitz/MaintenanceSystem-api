@@ -1,5 +1,6 @@
 const prisma = require('../utils/prismaClient');
 const P = require('../utils/repairPolicy');
+const settings = require('../utils/settings');
 const { reportFilter, kpi, downtimeBy, componentBreakdown, pareto, manHourByTech, exportSheets, mtbfPeriod, machineScope, mtbf, repeatFailures, componentAccuracy, backlog } = require('../utils/repairReport');
 const { loadCalendar } = require('../utils/calendarData');
 const { localDate, netDowntime } = require('../utils/workCalendar');
@@ -49,6 +50,7 @@ async function buildSummary(req) {
     const total = await prisma.repairRequest.count({ where });
     if (total > REPORT_MAX) throw new HttpError(400, `ข้อมูล ${total} ใบ เกิน ${REPORT_MAX} ใบ — กรุณาเลือกช่วงวันที่ให้แคบลง`);
     const now = new Date();
+    const S = await settings.load(); // B12d: report uses the current values (user 2026-11-30)
     // logs through the relation (not `requestId IN (...)` — SQL Server caps parameters at 2100)
     const [rows, logs] = await Promise.all([
         prisma.repairRequest.findMany({ where, select: ROW_SELECT }),
@@ -60,13 +62,13 @@ async function buildSummary(req) {
     return {
         range: { from: req.query.from || null, to: req.query.to || null },
         generatedAt: now,
-        kpi: kpi(rows, now, P.RESPONSE_TARGET_MIN),
+        kpi: kpi(rows, now, S.RESPONSE_TARGET_MIN),
         downtime: { machine: downtimeBy(rows, 'machine'), line: downtimeBy(rows, 'line'), department: downtimeBy(rows, 'department') },
         components: componentBreakdown(rows),
         pareto: { SYMPTOM: pareto(rows, 'SYMPTOM'), CAUSE: pareto(rows, 'CAUSE'), ACTION: pareto(rows, 'ACTION') },
         manHour: manHourByTech(logs, now),
         mtbf: await buildMtbf(req, actor, rows, now),
-        repeat: { minCount: P.REPEAT_FAILURE_MIN, groups: repeatFailures(rows, P.REPEAT_FAILURE_MIN) },
+        repeat: { minCount: S.REPEAT_FAILURE_MIN, groups: repeatFailures(rows, S.REPEAT_FAILURE_MIN) },
         accuracy: componentAccuracy(rows),
         backlog: await buildBacklog(req, actor, now),
     };

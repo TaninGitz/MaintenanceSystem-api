@@ -9,6 +9,7 @@ const {
     refreshCookieOptions,
 } = require('../utils/tokenUtils');
 const { idleTimeoutMs, normalizeLoginMethod } = require('../utils/sessionPolicy');
+const settings = require('../utils/settings');
 const { normalizeCardNo } = require('../utils/cardNo');
 const { recordLogin } = require('../utils/loginLog');
 
@@ -48,14 +49,15 @@ async function issueSession(res, auth, oldTokenHash, loginMethod) {
         loginMethod,
     });
 
-    const refresh = generateRefreshToken(loginMethod);
+    const idleMs = idleTimeoutMs(loginMethod, await settings.load()); // B12d system setting
+    const refresh = generateRefreshToken(idleMs);
     await prisma.$transaction(async (tx) => {
         if (oldTokenHash) await tx.refreshToken.deleteMany({ where: { tokenHash: oldTokenHash } });
         await tx.refreshToken.create({
             data: { userId: auth.user.id, tokenHash: refresh.tokenHash, loginMethod, expiresAt: refresh.expiresAt },
         });
     });
-    res.cookie(REFRESH_COOKIE_NAME, refresh.token, refreshCookieOptions(loginMethod));
+    res.cookie(REFRESH_COOKIE_NAME, refresh.token, refreshCookieOptions(idleMs));
 
     return {
         message: 'success',
@@ -69,7 +71,7 @@ async function issueSession(res, auth, oldTokenHash, loginMethod) {
         },
         mustChangePassword,
         loginMethod,
-        idleTimeoutSec: idleTimeoutMs(loginMethod) / 1000,
+        idleTimeoutSec: idleMs / 1000,
     };
 }
 

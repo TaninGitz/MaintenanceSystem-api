@@ -2,6 +2,7 @@ const prisma = require('../utils/prismaClient');
 const { logAudit } = require('../utils/auditLog');
 const { savePhoto, getFullPath } = require('../utils/storageProvider');
 const P = require('../utils/repairPolicy');
+const settings = require('../utils/settings');
 const { allowedActions, canView, validateStoppedAt, validateReport, validateDone, validateReason } = require('../utils/repairFlow');
 const { nextCode } = require('../utils/repairCode');
 const { computeDowntime } = require('../utils/repairDowntime');
@@ -369,6 +370,7 @@ module.exports = {
             if (!input.ok) throw new HttpError(400, input.message);
             const v = input.value;
             const now = new Date();
+            const S = await settings.load();
 
             const machine = await prisma.machine.findFirst({ where: { id: v.machineId, status: 'use' }, select: { id: true, lineId: true } });
             if (!machine) throw new HttpError(400, 'ไม่พบเครื่องจักร หรือถูกปิดใช้งาน');
@@ -401,7 +403,7 @@ module.exports = {
                     });
                     prevDoneAt = prev?.lastDoneAt ?? null;
                 }
-                const st = validateStoppedAt(v.stoppedAt, { now, prevDoneAt });
+                const st = validateStoppedAt(v.stoppedAt, { now, prevDoneAt, maxBackHours: S.STOPPED_AT_MAX_BACK_HOURS });
                 if (!st.ok) throw new HttpError(400, st.message);
 
                 const code = await nextCode(tx, now);
@@ -588,6 +590,7 @@ module.exports = {
         try {
             const actor = actorOf(req);
             const now = new Date();
+            const S = await settings.load();
             const [rows, techs, logs] = await Promise.all([
                 prisma.repairRequest.findMany({ where: { status: { in: BOARD_STATUSES } }, include: LIST_INCLUDE }),
                 prisma.user.findMany({
@@ -605,8 +608,8 @@ module.exports = {
                 return { ...s, allowedActions: allowedActions(s, actor) };
             });
             return res.send({
-                escalateMin: P.ESCALATE_OPEN_MIN,
-                summary: boardSummary(cards, now, P.ESCALATE_OPEN_MIN),
+                escalateMin: S.ESCALATE_OPEN_MIN,
+                summary: boardSummary(cards, now, S.ESCALATE_OPEN_MIN),
                 columns: boardColumns(cards),
                 technicians: techLoad(
                     techs.map((u) => ({ id: u.id, name: u.name, employeeCode: u.employeeCode, role: u.roles[0]?.role.name ?? null })),

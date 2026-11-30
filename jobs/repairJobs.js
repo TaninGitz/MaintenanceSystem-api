@@ -1,9 +1,10 @@
 // Timed repair jobs (B10, spec §9.3 / §6.2 auto-close / §9.2 reminder). Run every minute from
 // server.js (setInterval — user 2026-11-21: no node-cron). Every write is a conditional update on
 // the state it read, so a slow tick, an overlapping tick or a second API instance can't notify
-// twice or close twice. Rules are pure (utils/notifyRules); calendar reads via loadCalendar.
+// twice or close twice. Rules are pure (utils/notifyRules); calendar reads via loadCalendar;
+// thresholds are system settings (utils/settings, B12d).
 const prisma = require('../utils/prismaClient');
-const P = require('../utils/repairPolicy');
+const settings = require('../utils/settings');
 const { escalationStep, reminderDue, autoCloseDue, confirmLeads } = require('../utils/notifyRules');
 const { notify } = require('../utils/notifier');
 const { loadCalendar } = require('../utils/calendarData');
@@ -14,7 +15,7 @@ const INFO = { id: true, code: true, impact: true, status: true, reportedAt: tru
 const ageMin = (from, now) => Math.floor((now.getTime() - new Date(from).getTime()) / 60000);
 
 // OPEN too long → leader (X), supervisor (Y / Line stop at X). Lines off today: Line stops only.
-async function escalate(now) {
+async function escalate(now, S) {
     const open = await prisma.repairRequest.findMany({ where: { status: 'OPEN', escalationLevel: { lt: 2 } }, select: { ...INFO, escalationLevel: true } });
     const today = localDate(now);
     const offCache = new Map();
@@ -24,7 +25,7 @@ async function escalate(now) {
     };
     let sent = 0;
     for (const r of open) {
-        const step = escalationStep(r, now, P, await lineOff(r.lineId));
+        const step = escalationStep(r, now, S, await lineOff(r.lineId));
         if (!step.notify.length) continue;
         sent += await prisma.$transaction(async (tx) => {
             const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: 'OPEN', escalationLevel: r.escalationLevel }, data: { escalationLevel: step.level } });
@@ -39,7 +40,7 @@ async function escalate(now) {
 
 // DONE, nobody confirmed for CONFIRM_REMIND_HOURS → remind everyone who may confirm: leads of the
 // reporting department + of the department owning the line (B8c, notifyRules.confirmLeads).
-async function remind(now) {
+async function remind(now, S) {
     const done = await prisma.repairRequest.findMany({
         where: { status: 'DONE' },
         select: { ...INFO, lastDoneAt: true, confirmRemindedAt: true, line: { select: { departmentId: true } } },
@@ -47,7 +48,7 @@ async function remind(now) {
     let sent = 0;
     for (const r of done) {
         const leads = confirmLeads({ departmentId: r.departmentId, lineDepartmentId: r.line?.departmentId });
-        if (!leads.length || !reminderDue(r, now, P.CONFIRM_REMIND_HOURS)) continue;
+        if (!leads.length || !reminderDue(r, now, S.CONFIRM_REMIND_HOURS)) continue;
         sent += await prisma.$transaction(async (tx) => {
             const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: 'DONE', confirmRemindedAt: r.confirmRemindedAt }, data: { confirmRemindedAt: now } });
             if (res.count === 0) return 0;
@@ -61,16 +62,16 @@ async function remind(now) {
 
 // DONE with no rework for AUTO_CLOSE_WORK_HOURS of the line's WORKING time → CLOSED by the system
 // (spec §6.2 / §15 #2, #11). The downtime already ended at lastDoneAt, WorkLogs are closed (B7).
-async function autoClose(now) {
+async function autoClose(now, S) {
     const done = await prisma.repairRequest.findMany({ where: { status: 'DONE', lastDoneAt: { not: null } }, select: { id: true, code: true, lineId: true, lastDoneAt: true } });
     let closed = 0;
     for (const r of done) {
         const cal = await loadCalendar(prisma, { lineId: r.lineId, from: localDate(r.lastDoneAt), to: localDate(now) });
-        if (!autoCloseDue(netDowntime(r.lastDoneAt, now, cal).netMin, P.AUTO_CLOSE_WORK_HOURS)) continue;
+        if (!autoCloseDue(netDowntime(r.lastDoneAt, now, cal).netMin, S.AUTO_CLOSE_WORK_HOURS)) continue;
         closed += await prisma.$transaction(async (tx) => {
             const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: 'DONE', lastDoneAt: r.lastDoneAt }, data: { status: 'CLOSED', closedAt: now, autoClosed: true } });
             if (res.count === 0) return 0; // confirmed / reworked meanwhile
-            await tx.repairStatusLog.create({ data: { requestId: r.id, fromStatus: 'DONE', toStatus: 'CLOSED', actorId: null, at: now, note: `ปิดอัตโนมัติ — ไม่มีการตีกลับภายใน ${P.AUTO_CLOSE_WORK_HOURS} ชม. ทำงาน` } });
+            await tx.repairStatusLog.create({ data: { requestId: r.id, fromStatus: 'DONE', toStatus: 'CLOSED', actorId: null, at: now, note: `ปิดอัตโนมัติ — ไม่มีการตีกลับภายใน ${S.AUTO_CLOSE_WORK_HOURS} ชม. ทำงาน` } });
             return 1;
         });
     }
@@ -80,8 +81,8 @@ async function autoClose(now) {
 // B7c: a WorkLog open for WORKLOG_AUTO_CUT_HOURS = forgotten "stop" (no shifts) → end it at
 // startedAt + X (not now — a late tick must not add hours), flag autoCut, tell the technician +
 // leaders to check the time. The request stays IN_PROGRESS; whoever really is still on it starts again.
-async function cutStaleWorkLogs(now) {
-    const H = P.WORKLOG_AUTO_CUT_HOURS;
+async function cutStaleWorkLogs(now, S) {
+    const H = S.WORKLOG_AUTO_CUT_HOURS;
     const stale = await prisma.workLog.findMany({
         where: { endedAt: null, startedAt: { lte: new Date(now.getTime() - H * 3600 * 1000) } },
         select: { id: true, userId: true, requestId: true, startedAt: true, endedAt: true, user: { select: { name: true } }, request: { select: { code: true, machine: { select: { code: true } } } } },
@@ -101,8 +102,10 @@ async function cutStaleWorkLogs(now) {
     return cut;
 }
 
+// Settings are read once per tick (B12d) — a change applies to open requests on the next tick.
 async function tick(now = new Date()) {
-    const out = { escalated: await escalate(now), reminded: await remind(now), autoClosed: await autoClose(now), workLogsCut: await cutStaleWorkLogs(now) };
+    const S = await settings.load();
+    const out = { escalated: await escalate(now, S), reminded: await remind(now, S), autoClosed: await autoClose(now, S), workLogsCut: await cutStaleWorkLogs(now, S) };
     return out;
 }
 

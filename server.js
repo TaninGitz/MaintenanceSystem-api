@@ -26,6 +26,7 @@ const reportController = require('./controllers/ReportController');
 const repairJobs = require('./jobs/repairJobs');
 const componentController = require('./controllers/ComponentController');
 const auditLogController = require('./controllers/AuditLogController');
+const settingController = require('./controllers/SettingController');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -141,6 +142,11 @@ app.get('/api/report/export', authGuard, requireAnyPermission('report.view.dept'
 // requireAnyPermission demo: allow either the dedicated audit.view or a manage role to read
 // the log. Tighten to requirePermission('audit.view') alone if you want it audit-only.
 app.get('/api/audit-log/list', authGuard, requireAnyPermission('audit.view', 'role.manage'), (req, res) => auditLogController.list(req, res));
+
+// ---- ค่าระบบ (B12d) — setting.manage (ADMIN); /public = values every screen may show ----
+app.get('/api/setting/public', authGuard, (req, res) => settingController.publicValues(req, res));
+app.get('/api/setting', authGuard, requirePermission('setting.manage'), (req, res) => settingController.list(req, res));
+app.put('/api/setting', authGuard, requirePermission('setting.manage'), (req, res) => settingController.save(req, res));
 
 // ---- แจ้งเตือน (B10, spec §9) — own rows only; the front polls every 15 s ----
 app.get('/api/notification/poll', authGuard, (req, res) => notificationController.poll(req, res));

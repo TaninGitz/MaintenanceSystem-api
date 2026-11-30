@@ -47,14 +47,14 @@ function eventNotifications(e) {
 
 // §9.3: OPEN for more than X → leader (level 1), more than Y → supervisor (level 2); a Line stop
 // past X goes to the supervisor at once. On a day the line is off only Line stops escalate (user
-// 2026-11-21). Returns the level to store and the roles to notify for the levels crossed.
-function escalationStep(r, now, P, lineOffToday) {
+// 2026-11-21). X / Y = S.ESCALATE_OPEN_MIN / S.ESCALATE_SUP_MIN (system settings, B12d). Returns the level to store and the roles to notify for the levels crossed.
+function escalationStep(r, now, S, lineOffToday) {
     const cur = r.escalationLevel ?? 0;
     if (r.status !== 'OPEN') return { level: cur, notify: [] };
     const stop = r.impact === 'LINE_STOP';
     if (lineOffToday && !stop) return { level: cur, notify: [] };
     const age = (now.getTime() - new Date(r.reportedAt).getTime()) / 60000;
-    const target = age > P.ESCALATE_SUP_MIN || (stop && age > P.ESCALATE_OPEN_MIN) ? 2 : age > P.ESCALATE_OPEN_MIN ? 1 : 0;
+    const target = age > S.ESCALATE_SUP_MIN || (stop && age > S.ESCALATE_OPEN_MIN) ? 2 : age > S.ESCALATE_OPEN_MIN ? 1 : 0;
     if (target <= cur) return { level: cur, notify: [] };
     const notify = [];
     if (cur < 1) notify.push('LEADER');

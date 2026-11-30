@@ -93,7 +93,9 @@ function yymmOf(date) {
 }
 const requestCode = (yymm, n) => `MR-${yymm}-${String(n).padStart(4, '0')}`;
 
-function validateStoppedAt(raw, { now, prevDoneAt = null }) {
+// maxBackHours = system setting STOPPED_AT_MAX_BACK_HOURS (B12d, utils/settingDefs).
+function validateStoppedAt(raw, { now, prevDoneAt = null, maxBackHours }) {
+    if (!Number.isInteger(maxBackHours)) throw new Error('validateStoppedAt needs maxBackHours');
     const t = raw instanceof Date ? raw : typeof raw === 'string' ? new Date(raw) : new Date(NaN);
     if (Number.isNaN(t.getTime())) return { ok: false, message: 'เวลาเครื่องหยุดไม่ถูกต้อง' };
     if (t.getTime() > now.getTime() + P.CLOCK_SKEW_MS) return { ok: false, message: 'เวลาเครื่องหยุดต้องไม่เป็นเวลาในอนาคต' };
@@ -103,8 +105,8 @@ function validateStoppedAt(raw, { now, prevDoneAt = null }) {
     if (prevDoneAt && value.getTime() < prevDoneAt.getTime() && prevDoneAt.getTime() - value.getTime() < 60 * 1000) {
         value = new Date(prevDoneAt);
     }
-    if (now.getTime() - value.getTime() > P.STOPPED_AT_MAX_BACK_HOURS * 3600 * 1000) {
-        return { ok: false, message: `เวลาเครื่องหยุดย้อนได้ไม่เกิน ${P.STOPPED_AT_MAX_BACK_HOURS} ชม.` };
+    if (now.getTime() - value.getTime() > maxBackHours * 3600 * 1000) {
+        return { ok: false, message: `เวลาเครื่องหยุดย้อนได้ไม่เกิน ${maxBackHours} ชม.` };
     }
     if (prevDoneAt && value.getTime() < prevDoneAt.getTime()) {
         const hhmm = new Date(prevDoneAt.getTime() + 7 * 3600 * 1000).toISOString().slice(11, 16);

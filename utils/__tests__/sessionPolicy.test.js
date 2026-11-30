@@ -1,32 +1,31 @@
-const { LOGIN_METHODS, idleTimeoutMs, refreshExpiresAt, normalizeLoginMethod } = require('../sessionPolicy');
+const { LOGIN_METHODS, idleTimeoutMs, normalizeLoginMethod } = require('../sessionPolicy');
+const { defaultSettings } = require('../settingDefs');
 
-const NOW = new Date('2026-11-03T01:00:00.000Z');
+const S = defaultSettings();
+
 
 describe('idleTimeoutMs (spec §4.2)', () => {
     it('card session idles out after 5 minutes', () => {
-        expect(idleTimeoutMs('card')).toBe(5 * 60 * 1000);
+        expect(idleTimeoutMs('card', S)).toBe(5 * 60 * 1000);
     });
 
     it('password session idles out after 8 hours', () => {
-        expect(idleTimeoutMs('password')).toBe(8 * 60 * 60 * 1000);
+        expect(idleTimeoutMs('password', S)).toBe(8 * 60 * 60 * 1000);
     });
 
     it('throws on an unknown method rather than silently picking a timeout', () => {
-        expect(() => idleTimeoutMs('sso')).toThrow();
-        expect(() => idleTimeoutMs(undefined)).toThrow();
-    });
-});
-
-describe('refreshExpiresAt', () => {
-    it('slides the refresh token to now + idle timeout of the method', () => {
-        expect(refreshExpiresAt('card', NOW).toISOString()).toBe('2026-11-03T01:05:00.000Z');
-        expect(refreshExpiresAt('password', NOW).toISOString()).toBe('2026-11-03T09:00:00.000Z');
+        expect(() => idleTimeoutMs('sso', S)).toThrow();
+        expect(() => idleTimeoutMs(undefined, S)).toThrow();
     });
 
-    it('does not mutate the given date', () => {
-        const now = new Date(NOW);
-        refreshExpiresAt('card', now);
-        expect(now.toISOString()).toBe(NOW.toISOString());
+    it('uses the system settings (B12d): card in minutes, password in hours', () => {
+        const custom = { ...S, IDLE_CARD_MIN: 15, IDLE_PASSWORD_HOURS: 2 };
+        expect(idleTimeoutMs('card', custom)).toBe(15 * 60 * 1000);
+        expect(idleTimeoutMs('password', custom)).toBe(2 * 60 * 60 * 1000);
+    });
+
+    it('throws without settings rather than silently using a constant', () => {
+        expect(() => idleTimeoutMs('card')).toThrow();
     });
 });
 
