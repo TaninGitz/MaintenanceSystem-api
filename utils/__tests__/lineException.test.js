@@ -9,27 +9,31 @@ describe('dayStatus — line exception sits above company holiday and weekly off
     it('OFF on a working day → off, with the normal status as base', () => {
         expect(dayStatus('2026-11-23', cal({ '2026-11-23': { kind: 'OFF', reason: 'ซ่อมใหญ่' } }))).toEqual({
             off: true,
+            partial: false,
+            offRanges: [[0, 1440]],
             reason: 'line_off',
             name: 'ซ่อมใหญ่',
-            base: { off: false, reason: null, name: null },
+            base: { off: false, partial: false, offRanges: [], reason: null, name: null },
         });
     });
     it('WORK on a weekly off → working', () => {
         expect(dayStatus('2026-11-22', cal({ '2026-11-22': { kind: 'WORK', reason: 'OT' } }))).toEqual({
             off: false,
+            partial: false,
+            offRanges: [],
             reason: 'line_work',
             name: 'OT',
-            base: { off: true, reason: 'weekly', name: null },
+            base: { off: true, partial: false, offRanges: [[0, 1440]], reason: 'weekly', name: null },
         });
     });
     it('WORK beats a company holiday', () => {
         const st = dayStatus('2026-12-05', cal({ '2026-12-05': { kind: 'WORK', reason: 'เร่งงาน' } }));
         expect(st.off).toBe(false);
-        expect(st.base).toEqual({ off: true, reason: 'holiday', name: 'วันพ่อ' });
+        expect(st.base).toEqual({ off: true, partial: false, offRanges: [[0, 1440]], reason: 'holiday', name: 'วันพ่อ' });
     });
     it('no exception → unchanged shape (no base); missing exceptions map is fine', () => {
-        expect(dayStatus('2026-11-23', cal({}))).toEqual({ off: false, reason: null, name: null });
-        expect(dayStatus('2026-11-22', { weekly: SUN, holidays: {}, lineId: 1 })).toEqual({ off: true, reason: 'weekly', name: null });
+        expect(dayStatus('2026-11-23', cal({}))).toEqual({ off: false, partial: false, offRanges: [], reason: null, name: null });
+        expect(dayStatus('2026-11-22', { weekly: SUN, holidays: {}, lineId: 1 })).toEqual({ off: true, partial: false, offRanges: [[0, 1440]], reason: 'weekly', name: null });
     });
 });
 
@@ -46,7 +50,7 @@ describe('netDowntime with line exceptions', () => {
 describe('validateLineException', () => {
     const ok = { lineId: 3, date: '2026-11-23', kind: 'OFF', reason: '  ซ่อมใหญ่ ' };
     it('accepts and trims', () => {
-        expect(validateLineException(ok)).toEqual({ ok: true, value: { lineId: 3, date: '2026-11-23', kind: 'OFF', reason: 'ซ่อมใหญ่' } });
+        expect(validateLineException(ok)).toEqual({ ok: true, value: { lineId: 3, date: '2026-11-23', kind: 'OFF', reason: 'ซ่อมใหญ่', startMin: null, endMin: null } });
         expect(validateLineException({ ...ok, lineId: '3', kind: 'WORK' }).value).toMatchObject({ lineId: 3, kind: 'WORK' });
     });
     it.each([
@@ -66,8 +70,8 @@ describe('validateLineException', () => {
 });
 
 describe('exceptionEffectError (reject an exception that changes nothing)', () => {
-    const work = { off: false, reason: null, name: null };
-    const weekly = { off: true, reason: 'weekly', name: null };
+    const work = { off: false, partial: false, offRanges: [], reason: null, name: null };
+    const weekly = { off: true, partial: false, offRanges: [[0, 1440]], reason: 'weekly', name: null };
     it('OFF on a working day / WORK on an off day → null (ok)', () => {
         expect(exceptionEffectError('OFF', work)).toBeNull();
         expect(exceptionEffectError('WORK', weekly)).toBeNull();

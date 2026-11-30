@@ -8,7 +8,7 @@ const settings = require('../utils/settings');
 const { escalationStep, reminderDue, autoCloseDue, confirmLeads } = require('../utils/notifyRules');
 const { notify } = require('../utils/notifier');
 const { loadCalendar } = require('../utils/calendarData');
-const { localDate, dayStatus, netDowntime } = require('../utils/workCalendar');
+const { localDate, isOffAt, netDowntime } = require('../utils/workCalendar');
 const { autoCutDue, autoCutAt } = require('../utils/workLogEdit');
 
 const INFO = { id: true, code: true, impact: true, status: true, reportedAt: true, lineId: true, departmentId: true, reportedById: true, machine: { select: { code: true } } };
@@ -20,7 +20,8 @@ async function escalate(now, S) {
     const today = localDate(now);
     const offCache = new Map();
     const lineOff = async (lineId) => {
-        if (!offCache.has(lineId)) offCache.set(lineId, dayStatus(today, await loadCalendar(prisma, { lineId, from: today, to: today })).off);
+        // B15: off RIGHT NOW (a half-day holiday's afternoon counts, its morning doesn't)
+        if (!offCache.has(lineId)) offCache.set(lineId, isOffAt(now, await loadCalendar(prisma, { lineId, from: today, to: today })));
         return offCache.get(lineId);
     };
     let sent = 0;

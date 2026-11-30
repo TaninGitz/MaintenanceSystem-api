@@ -344,6 +344,7 @@ model WeeklyOffDay {
   year      Int
   lineId    Int? // null = factory default
   weekdays  String   @db.NVarChar(20) // "0,6" (0 = Sunday), "" = none
+  partial   String?  @db.NVarChar(200) // B15: '{"6":[720,1440]}' weekday → off range in minutes; null = none
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   line      Line?    @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
@@ -352,11 +353,14 @@ model WeeklyOffDay {
   @@map("weekly_off_days")
 }
 
-// Whole-day company holiday for every line (half-day = P2). Soft delete; date filtered unique.
+// Company holiday for every line. Soft delete; date filtered unique. B15: startMin/endMin = off range
+// in minutes of the day (both null = the whole day).
 model CompanyHoliday {
   id        Int      @id @default(autoincrement())
   date      DateTime @unique @db.Date // filtered unique index (WHERE status='use') at real DB
   name      String   @db.NVarChar(100)
+  startMin  Int?
+  endMin    Int?
   status    String   @default("use") @db.NVarChar(10) // use, delete
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -373,6 +377,8 @@ model LineCalendarException {
   date      DateTime @db.Date
   kind      String   @db.NVarChar(10) // OFF, WORK
   reason    String   @db.NVarChar(200)
+  startMin  Int? // B15: OFF / WORK only for this range (minutes of the day); both null = whole day
+  endMin    Int?
   status    String   @default("use") @db.NVarChar(10) // use, delete
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

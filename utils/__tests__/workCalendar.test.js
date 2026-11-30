@@ -51,14 +51,14 @@ describe('dayStatus (company holiday > weekly off)', () => {
     const cal = { weekly: SUN, holidays: { '2026-12-05': 'วันพ่อ', '2026-11-22': 'ตรงวันอาทิตย์' }, lineId: 1 };
 
     it('working day', () => {
-        expect(dayStatus('2026-11-23', cal)).toEqual({ off: false, reason: null, name: null });
+        expect(dayStatus('2026-11-23', cal)).toEqual({ off: false, partial: false, offRanges: [], reason: null, name: null });
     });
     it('weekly off', () => {
-        expect(dayStatus('2026-11-29', cal)).toEqual({ off: true, reason: 'weekly', name: null });
+        expect(dayStatus('2026-11-29', cal)).toEqual({ off: true, partial: false, offRanges: [[0, 1440]], reason: 'weekly', name: null });
     });
     it('company holiday (wins over weekly on the same day)', () => {
-        expect(dayStatus('2026-12-05', cal)).toEqual({ off: true, reason: 'holiday', name: 'วันพ่อ' });
-        expect(dayStatus('2026-11-22', cal)).toEqual({ off: true, reason: 'holiday', name: 'ตรงวันอาทิตย์' });
+        expect(dayStatus('2026-12-05', cal)).toEqual({ off: true, partial: false, offRanges: [[0, 1440]], reason: 'holiday', name: 'วันพ่อ' });
+        expect(dayStatus('2026-11-22', cal)).toEqual({ off: true, partial: false, offRanges: [[0, 1440]], reason: 'holiday', name: 'ตรงวันอาทิตย์' });
     });
     it('year without weekly settings → only holidays count', () => {
         expect(dayStatus('2028-01-02', { weekly: SUN, holidays: {}, lineId: 1 }).off).toBe(false); // a Sunday
@@ -157,7 +157,7 @@ describe('netDowntime', () => {
 
 describe('validateHoliday', () => {
     it('trims, checks a real date and name', () => {
-        expect(validateHoliday({ date: '2026-12-05', name: ' วันพ่อ ' })).toEqual({ ok: true, value: { date: '2026-12-05', name: 'วันพ่อ' } });
+        expect(validateHoliday({ date: '2026-12-05', name: ' วันพ่อ ' })).toEqual({ ok: true, value: { date: '2026-12-05', name: 'วันพ่อ', startMin: null, endMin: null } });
         expect(validateHoliday({ date: '2026-02-30', name: 'x' })).toEqual({ ok: false, message: 'วันที่ไม่ถูกต้อง' });
         expect(validateHoliday({ date: '05/12/2026', name: 'x' }).ok).toBe(false); // API takes ISO only
         expect(validateHoliday({ date: '2026-12-05', name: '' })).toEqual({ ok: false, message: 'กรุณากรอกชื่อวันหยุด' });
@@ -167,8 +167,8 @@ describe('validateHoliday', () => {
 
 describe('validateWeekly', () => {
     it('year, optional line, weekday list → sorted unique string', () => {
-        expect(validateWeekly({ year: 2026, lineId: null, weekdays: [6, 0, 6] })).toEqual({ ok: true, value: { year: 2026, lineId: null, weekdays: '0,6' } });
-        expect(validateWeekly({ year: '2026', lineId: '5', weekdays: [] })).toEqual({ ok: true, value: { year: 2026, lineId: 5, weekdays: '' } });
+        expect(validateWeekly({ year: 2026, lineId: null, weekdays: [6, 0, 6] })).toEqual({ ok: true, value: { year: 2026, lineId: null, weekdays: '0,6', partial: null } });
+        expect(validateWeekly({ year: '2026', lineId: '5', weekdays: [] })).toEqual({ ok: true, value: { year: 2026, lineId: 5, weekdays: '', partial: null } });
     });
     it('rejects bad input', () => {
         expect(validateWeekly({ year: 1999, weekdays: [] })).toEqual({ ok: false, message: 'ปีไม่ถูกต้อง' });
@@ -207,12 +207,12 @@ describe('parseHolidayRows (import preview)', () => {
             { row: 7, date: '2027-12-05', name: 'วันพ่อ' },
         ];
         expect(parseHolidayRows(rows, new Set(['2027-12-05']))).toEqual([
-            { row: 2, date: '2027-01-01', name: 'ปีใหม่', status: 'new' },
-            { row: 3, date: '2027-04-13', name: 'สงกรานต์', status: 'new' },
+            { row: 2, date: '2027-01-01', name: 'ปีใหม่', startMin: null, endMin: null, status: 'new' },
+            { row: 3, date: '2027-04-13', name: 'สงกรานต์', startMin: null, endMin: null, status: 'new' },
             { row: 4, date: null, name: 'ผิด', status: 'error', message: 'วันที่ไม่ถูกต้อง' },
             { row: 5, date: '2027-04-14', name: '', status: 'error', message: 'กรุณากรอกชื่อวันหยุด' },
             { row: 6, date: '2027-04-13', name: 'ซ้ำแถว 3', status: 'error', message: 'วันที่ซ้ำกับแถว 3' },
-            { row: 7, date: '2027-12-05', name: 'วันพ่อ', status: 'exists' },
+            { row: 7, date: '2027-12-05', name: 'วันพ่อ', startMin: null, endMin: null, status: 'exists' },
         ]);
     });
 });
