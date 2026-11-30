@@ -1,4 +1,4 @@
-const { validateCodeName } = require('./masterInput');
+const { validateCodeName, parseIdList } = require('./masterInput');
 
 // Failure code master (B4c, spec §5.2 — ISO 14224 style).
 // * group is fixed after create: a repair request that stored it as a SYMPTOM must not
@@ -18,15 +18,9 @@ function validateFailureCodeInput(body, { create }) {
         value.group = body.group;
     }
 
-    const raw = body.componentTypeIds ?? [];
-    if (!Array.isArray(raw)) return { ok: false, message: 'ประเภท Component ไม่ถูกต้อง' };
-    const ids = [];
-    for (const x of raw) {
-        const n = typeof x === 'string' && /^\d+$/.test(x) ? Number(x) : x;
-        if (!Number.isInteger(n) || n <= 0) return { ok: false, message: 'ประเภท Component ไม่ถูกต้อง' };
-        if (!ids.includes(n)) ids.push(n);
-    }
-    value.componentTypeIds = ids;
+    const links = parseIdList(body.componentTypeIds);
+    if (!links.ok) return { ok: false, message: 'ประเภท Component ไม่ถูกต้อง' };
+    value.componentTypeIds = links.ids;
     return { ok: true, value };
 }
 

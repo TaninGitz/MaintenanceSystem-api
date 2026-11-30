@@ -1,35 +1,22 @@
 const prisma = require('../utils/prismaClient');
 const { logAudit } = require('../utils/auditLog');
 const { GROUPS, validateFailureCodeInput, pickOptions } = require('../utils/failureCode');
+const { resolveTypeLinks, withTypes, TYPES_INCLUDE } = require('../utils/componentTypeLinks');
 
 // Failure code master (B4c, spec §5.2). Write = master.manage; read = any signed-in user
 // (repair form dropdowns in B6). No delete — deactivate. Rules: utils/failureCode.js.
 const DUPLICATE = 'รหัสนี้มีอยู่แล้ว (รวมรหัสที่ปิดใช้งาน)';
 const STALE = 'ข้อมูลนี้ถูกแก้ไขโดยผู้อื่นแล้ว กรุณาโหลดใหม่';
 const BAD_TYPE = 'ประเภท Component ไม่ถูกต้อง หรือถูกลบไปแล้ว';
-const INCLUDE = { componentTypes: { include: { componentType: { select: { id: true, name: true, status: true } } } } };
-
-// API shape: componentTypes [{id,name,status}] (deleted ones included → "(ลบแล้ว)") +
-// componentTypeIds (all links, sorted) for pickOptions / audit.
-function shape({ componentTypes, ...fc }) {
-    const types = componentTypes.map((l) => l.componentType).sort((a, b) => a.id - b.id);
-    return { ...fc, componentTypes: types, componentTypeIds: types.map((t) => t.id) };
-}
+const INCLUDE = TYPES_INCLUDE;
+const shape = withTypes;
 
 function auditRow(fc) {
     const { id, group, code, name, status, componentTypeIds } = shape(fc);
     return { id, group, code, name, status, componentTypeIds };
 }
 
-// Final link set = requested ids (each must be active, or already linked) + links to
-// soft-deleted types that the form can't show (kept so the code never turns general).
-async function resolveLinks(requested, existingTypes = []) {
-    const active = await prisma.componentType.findMany({ where: { id: { in: requested }, status: 'use' }, select: { id: true } });
-    const ok = new Set([...active.map((t) => t.id), ...existingTypes.map((t) => t.id)]);
-    if (requested.some((id) => !ok.has(id))) return null;
-    const keptDeleted = existingTypes.filter((t) => t.status !== 'use').map((t) => t.id);
-    return [...new Set([...requested, ...keptDeleted])].sort((a, b) => a - b);
-}
+const resolveLinks = (requested, existingTypes) => resolveTypeLinks(prisma, requested, existingTypes);
 
 module.exports = {
     // Master list: ?group= ?q= code/name contains ?includeInactive=1

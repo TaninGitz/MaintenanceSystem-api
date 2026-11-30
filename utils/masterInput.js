@@ -32,4 +32,18 @@ function validateName(body, max) {
     return { ok: true, value: { name } };
 }
 
-module.exports = { validateCodeName, validateMachineInput, validateName };
+// Component type links of a code master (FailureCode B4c, SparePart B13a): missing = none (general);
+// numbers or digit strings, positive, duplicates dropped.
+function parseIdList(raw) {
+    if (raw == null) return { ok: true, ids: [] };
+    if (!Array.isArray(raw)) return { ok: false };
+    const ids = [];
+    for (const x of raw) {
+        const n = typeof x === 'string' && /^\d+$/.test(x) ? Number(x) : x;
+        if (!Number.isInteger(n) || n <= 0) return { ok: false };
+        if (!ids.includes(n)) ids.push(n);
+    }
+    return { ok: true, ids };
+}
+
+module.exports = { validateCodeName, validateMachineInput, validateName, parseIdList };

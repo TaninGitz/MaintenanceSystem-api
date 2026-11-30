@@ -40,3 +40,17 @@ describe('validateName (name-only masters: ComponentType ≤50, Component ≤100
         expect(validateName({ name: 5 }, 50).ok).toBe(false);
     });
 });
+
+describe('parseIdList (component type links — FailureCode B4c, SparePart B13a)', () => {
+    const { parseIdList } = require('../masterInput');
+
+    it('missing → empty list; ids as numbers or digit strings; duplicates dropped, order kept', () => {
+        expect(parseIdList(undefined)).toEqual({ ok: true, ids: [] });
+        expect(parseIdList(null)).toEqual({ ok: true, ids: [] });
+        expect(parseIdList([3, '5', 3])).toEqual({ ok: true, ids: [3, 5] });
+    });
+
+    it('rejects a non-array and anything that is not a positive integer', () => {
+        for (const raw of ['3', 3, {}, [0], [-1], [1.5], ['x'], [null]]) expect(parseIdList(raw).ok).toBe(false);
+    });
+});

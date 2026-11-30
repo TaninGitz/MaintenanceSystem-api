@@ -236,6 +236,7 @@ model ComponentType {
   updatedAt    DateTime                   @updatedAt
   components   Component[]
   failureCodes ComponentTypeFailureCode[]
+  spareParts   ComponentTypeSparePart[]
 
   @@map("component_types")
 }
@@ -484,6 +485,33 @@ model RepairCodeCounter {
   lastNo Int
 
   @@map("repair_code_counters")
+}
+
+// อะไหล่ (B13a, spec §5.3): reference list, no stock. code plain unique (active + inactive — never
+// reused, like FailureCode); deactivate instead of delete. Links to component types: none = general
+// (rules: utils/sparePart; links to soft-deleted types are kept, see FailureCodeController).
+model SparePart {
+  id             Int                      @id @default(autoincrement())
+  code           String                   @unique @db.NVarChar(30)
+  name           String                   @db.NVarChar(100)
+  unit           String                   @db.NVarChar(20)
+  status         String                   @default("use") @db.NVarChar(10) // use, inactive
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+  componentTypes ComponentTypeSparePart[]
+
+  @@map("spare_parts")
+}
+
+model ComponentTypeSparePart {
+  sparePartId     Int
+  componentTypeId Int
+  sparePart       SparePart     @relation(fields: [sparePartId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  componentType   ComponentType @relation(fields: [componentTypeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([sparePartId, componentTypeId])
+  @@index([componentTypeId])
+  @@map("component_type_spare_parts")
 }
 
 // ============================================================================

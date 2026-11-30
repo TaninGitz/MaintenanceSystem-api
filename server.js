@@ -27,6 +27,7 @@ const repairJobs = require('./jobs/repairJobs');
 const componentController = require('./controllers/ComponentController');
 const auditLogController = require('./controllers/AuditLogController');
 const settingController = require('./controllers/SettingController');
+const sparePartController = require('./controllers/SparePartController');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -103,6 +104,14 @@ app.get('/api/failure-code/list', authGuard, (req, res) => failureCodeController
 app.post('/api/failure-code/create', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.create(req, res));
 app.put('/api/failure-code/update', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.update(req, res));
 app.put('/api/failure-code/status', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.setStatus(req, res));
+
+// ---- อะไหล่ (B13a, spec §5.3) — read = signed in (repair forms), write / import / export = master.manage ----
+app.get('/api/spare-part/list', authGuard, (req, res) => sparePartController.list(req, res));
+app.get('/api/spare-part/export', authGuard, requirePermission('master.manage'), (req, res) => sparePartController.export(req, res));
+app.post('/api/spare-part/import', authGuard, requirePermission('master.manage'), (req, res) => sparePartController.import(req, res)); // ?dryRun=1 = preview
+app.post('/api/spare-part/create', authGuard, requirePermission('master.manage'), (req, res) => sparePartController.create(req, res));
+app.put('/api/spare-part/update', authGuard, requirePermission('master.manage'), (req, res) => sparePartController.update(req, res));
+app.put('/api/spare-part/status', authGuard, requirePermission('master.manage'), (req, res) => sparePartController.setStatus(req, res));
 
 // ---- ปฏิทินวันทำงาน (B5) — read: any signed-in user · write: calendar.company (ADMIN) ----
 app.get('/api/calendar/month', authGuard, (req, res) => calendarController.month(req, res));
