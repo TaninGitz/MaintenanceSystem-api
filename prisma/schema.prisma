@@ -214,17 +214,32 @@ model Machine {
   id         Int             @id @default(autoincrement())
   code       String          @unique @db.NVarChar(20) // sizes = utils/masterInput
   name       String          @db.NVarChar(100)
-  model      String?         @db.NVarChar(100) // free text until MachineModel (Phase 2)
+  modelId    Int? // B14a รุ่นเครื่อง (was free text `model`, migrated)
   lineId     Int
   status     String          @default("use") @db.NVarChar(10) // use, inactive
   createdAt  DateTime        @default(now())
   updatedAt  DateTime        @updatedAt
   line       Line            @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  model      MachineModel?   @relation(fields: [modelId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   components Component[]
   repairs    RepairRequest[]
 
   @@index([lineId])
+  @@index([modelId])
   @@map("machines")
+}
+
+// รุ่นเครื่อง (B14a, spec §5.1 MachineModel). name plain unique (never reused, like spare part codes);
+// deactivate instead of delete. Component templates per model come in B14b.
+model MachineModel {
+  id        Int       @id @default(autoincrement())
+  name      String    @unique @db.NVarChar(100)
+  status    String    @default("use") @db.NVarChar(10) // use, inactive
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  machines  Machine[]
+
+  @@map("machine_models")
 }
 
 // ประเภท Component (B4b) — Valve, Motor, Cylinder ... Failure codes hang off it (B4c).

@@ -9,7 +9,15 @@ const DUPLICATE = 'รหัสเครื่องนี้มีอยู่�
 const STALE = 'ข้อมูลนี้ถูกแก้ไขโดยผู้อื่นแล้ว กรุณาโหลดใหม่';
 const LINE_INCLUDE = {
     line: { select: { id: true, code: true, name: true, status: true, department: { select: { id: true, code: true, name: true, status: true } } } },
+    model: { select: { id: true, name: true, status: true } }, // B14a รุ่นเครื่อง
 };
+const BAD_MODEL = 'ไม่พบรุ่นเครื่อง หรือถูกปิดใช้งาน';
+
+// B14a: a model must be active — except keeping the one the machine already has.
+async function modelAllowed(modelId, keepId = null) {
+    if (modelId == null || modelId === keepId) return true;
+    return !!(await prisma.machineModel.findFirst({ where: { id: modelId, status: 'use' }, select: { id: true } }));
+}
 
 // Machines may only be put on an active line.
 async function activeLineId(raw) {
@@ -58,6 +66,7 @@ module.exports = {
             if (!input.ok) return res.status(400).send({ message: input.message });
             const lineId = await activeLineId(req.body.lineId);
             if (!lineId) return res.status(400).send({ message: 'กรุณาเลือกไลน์' });
+            if (!(await modelAllowed(input.value.modelId))) return res.status(400).send({ message: BAD_MODEL });
 
             const created = await prisma.machine.create({ data: { ...input.value, lineId, status: 'use' } });
             await logAudit(prisma, { entityType: 'Machine', entityId: created.id, action: 'create', actorId: req.user?.sub, after: created });
@@ -80,6 +89,8 @@ module.exports = {
             const { updatedAt } = req.body;
 
             const before = await prisma.machine.findUnique({ where: { id } });
+            if (!before) return res.status(404).send({ message: 'ไม่พบรายการที่จะแก้ไข' });
+            if (!(await modelAllowed(input.value.modelId, before.modelId))) return res.status(400).send({ message: BAD_MODEL });
             const result = await prisma.machine.updateMany({
                 where: { id, ...(updatedAt ? { updatedAt: new Date(updatedAt) } : {}) },
                 data: { ...input.value, lineId },

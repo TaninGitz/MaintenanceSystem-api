@@ -13,15 +13,15 @@ function validateCodeName(body) {
     return { ok: true, value: { code, name } };
 }
 
-// Machine (B4a) = code + name + optional free-text model (MachineModel table is Phase 2).
+// Machine (B4a) = code + name + optional model (B14a: modelId of a MachineModel; was free text).
 function validateMachineInput(body) {
     const base = validateCodeName(body);
     if (!base.ok) return base;
-    const raw = body.model ?? '';
-    if (typeof raw !== 'string') return { ok: false, message: 'รุ่นต้องเป็นข้อความ' };
-    const model = raw.trim();
-    if (model.length > NAME_MAX) return { ok: false, message: `รุ่นต้องไม่เกิน ${NAME_MAX} ตัวอักษร` };
-    return { ok: true, value: { ...base.value, model: model || null } };
+    const raw = body.modelId;
+    if (raw == null || raw === '') return { ok: true, value: { ...base.value, modelId: null } };
+    const modelId = typeof raw === 'number' || (typeof raw === 'string' && /^\d+$/.test(raw)) ? Number(raw) : NaN;
+    if (!Number.isInteger(modelId) || modelId <= 0) return { ok: false, message: 'รุ่นไม่ถูกต้อง' };
+    return { ok: true, value: { ...base.value, modelId } };
 }
 
 // Name-only masters (B4b): ComponentType (max 50), Component (max 100).

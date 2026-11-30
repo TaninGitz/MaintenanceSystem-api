@@ -17,6 +17,7 @@ const userController = require('./controllers/UserController');
 const cardController = require('./controllers/CardController');
 const lineController = require('./controllers/LineController');
 const machineController = require('./controllers/MachineController');
+const machineModelController = require('./controllers/MachineModelController');
 const componentTypeController = require('./controllers/ComponentTypeController');
 const failureCodeController = require('./controllers/FailureCodeController');
 const calendarController = require('./controllers/CalendarController');
@@ -81,6 +82,11 @@ app.put('/api/line/update', authGuard, requirePermission('master.manage'), (req,
 app.delete('/api/line/remove/:id', authGuard, requirePermission('master.manage'), (req, res) => lineController.remove(req, res));
 
 // ---- Master: เครื่องจักร (B4a) — no delete, only deactivate ---------------------
+// ---- รุ่นเครื่อง (B14a) — read = signed in, write = master.manage ----
+app.get('/api/machine-model/list', authGuard, (req, res) => machineModelController.list(req, res));
+app.post('/api/machine-model/create', authGuard, requirePermission('master.manage'), (req, res) => machineModelController.create(req, res));
+app.put('/api/machine-model/update', authGuard, requirePermission('master.manage'), (req, res) => machineModelController.update(req, res));
+app.put('/api/machine-model/status', authGuard, requirePermission('master.manage'), (req, res) => machineModelController.setStatus(req, res));
 app.get('/api/machine/list', authGuard, (req, res) => machineController.list(req, res));
 app.get('/api/machine/by-code/:code', authGuard, (req, res) => machineController.byCode(req, res));
 app.post('/api/machine/create', authGuard, requirePermission('master.manage'), (req, res) => machineController.create(req, res));

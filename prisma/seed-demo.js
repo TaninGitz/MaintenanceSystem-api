@@ -101,7 +101,9 @@ async function main() {
     for (const m of MACHINES) {
         if (await prisma.machine.findUnique({ where: { code: m.code } })) continue;
         const line = await prisma.line.findFirst({ where: { code: m.line, status: 'use' } });
-        await prisma.machine.create({ data: { code: m.code, name: m.name, model: m.model, lineId: line.id } });
+        // B14a: model is a MachineModel row (name never reused — find it whatever its status)
+        const model = (await prisma.machineModel.findUnique({ where: { name: m.model } })) ?? (await prisma.machineModel.create({ data: { name: m.model } }));
+        await prisma.machine.create({ data: { code: m.code, name: m.name, modelId: model.id, lineId: line.id } });
         console.log(`  + machine ${m.code}`);
     }
 
