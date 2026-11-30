@@ -12,7 +12,8 @@
     "test": "jest",
     "seed": "node prisma/seed.js",
     "seed:demo": "node prisma/seed-demo.js",
-    "recompute:downtime": "node prisma/recompute-downtime.js"
+    "recompute:downtime": "node prisma/recompute-downtime.js",
+    "seed:mock": "node prisma/seed-mock.js"
   },
   "prisma": {
     "seed": "node prisma/seed.js"
