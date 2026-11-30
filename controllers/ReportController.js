@@ -3,7 +3,7 @@ const P = require('../utils/repairPolicy');
 const settings = require('../utils/settings');
 const { reportFilter, kpi, downtimeBy, componentBreakdown, pareto, manHourByTech, exportSheets, mtbfPeriod, machineScope, mtbf, repeatFailures, componentAccuracy, backlog } = require('../utils/repairReport');
 const { loadCalendar } = require('../utils/calendarData');
-const { localDate, netDowntime } = require('../utils/workCalendar');
+const { opDate, netDowntime } = require('../utils/workCalendar'); // B17: days run 07:00 → 07:00
 const { sendExcelWorkbook } = require('../utils/excelHelper');
 const { partsUsage, partsWaiting, partsSheets } = require('../utils/partsReport');
 
@@ -85,8 +85,8 @@ async function buildMtbf(req, actor, rows, now) {
     if (!period.ok) return { available: false, reason: period.reason };
     const machines = await prisma.machine.findMany({ where: machineScope(req.query, actor), select: { id: true, code: true, name: true, line: { select: { id: true, code: true, name: true } } } });
     const lineIds = new Set([...machines.map((m) => m.line?.id), ...rows.map((r) => r.line?.id)].filter((x) => x != null));
-    const from = localDate(period.start);
-    const to = localDate(new Date(period.end.getTime() - 1));
+    const from = opDate(period.start);
+    const to = opDate(new Date(period.end.getTime() - 1));
     const plannedByLine = {};
     for (const lineId of lineIds) {
         const cal = await loadCalendar(prisma, { lineId, from, to });

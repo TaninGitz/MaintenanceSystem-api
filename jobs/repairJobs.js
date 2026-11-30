@@ -8,7 +8,7 @@ const settings = require('../utils/settings');
 const { escalationStep, reminderDue, autoCloseDue, confirmLeads } = require('../utils/notifyRules');
 const { notify } = require('../utils/notifier');
 const { loadCalendar } = require('../utils/calendarData');
-const { localDate, isOffAt, netDowntime } = require('../utils/workCalendar');
+const { opDate, isOffAt, netDowntime } = require('../utils/workCalendar'); // B17: days run 07:00 → 07:00
 const { autoCutDue, autoCutAt } = require('../utils/workLogEdit');
 
 const INFO = { id: true, code: true, impact: true, status: true, reportedAt: true, lineId: true, departmentId: true, reportedById: true, machine: { select: { code: true } } };
@@ -17,7 +17,7 @@ const ageMin = (from, now) => Math.floor((now.getTime() - new Date(from).getTime
 // OPEN too long → leader (X), supervisor (Y / Line stop at X). Lines off today: Line stops only.
 async function escalate(now, S) {
     const open = await prisma.repairRequest.findMany({ where: { status: 'OPEN', escalationLevel: { lt: 2 } }, select: { ...INFO, escalationLevel: true } });
-    const today = localDate(now);
+    const today = opDate(now);
     const offCache = new Map();
     const lineOff = async (lineId) => {
         // B15: off RIGHT NOW (a half-day holiday's afternoon counts, its morning doesn't)
@@ -67,7 +67,7 @@ async function autoClose(now, S) {
     const done = await prisma.repairRequest.findMany({ where: { status: 'DONE', lastDoneAt: { not: null } }, select: { id: true, code: true, lineId: true, lastDoneAt: true } });
     let closed = 0;
     for (const r of done) {
-        const cal = await loadCalendar(prisma, { lineId: r.lineId, from: localDate(r.lastDoneAt), to: localDate(now) });
+        const cal = await loadCalendar(prisma, { lineId: r.lineId, from: opDate(r.lastDoneAt), to: opDate(now) });
         if (!autoCloseDue(netDowntime(r.lastDoneAt, now, cal).netMin, S.AUTO_CLOSE_WORK_HOURS)) continue;
         closed += await prisma.$transaction(async (tx) => {
             const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: 'DONE', lastDoneAt: r.lastDoneAt }, data: { status: 'CLOSED', closedAt: now, autoClosed: true } });

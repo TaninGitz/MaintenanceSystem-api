@@ -11,7 +11,13 @@
 //   whole day = [0, 1440). base = weekly ∪ company holiday; line exception OFF = base ∪ range,
 //   WORK = base − range (no range = whole day, as before). Ranges never cross midnight.
 //
-// cal = { weekly: [{ year, lineId, weekdays: '0,6', partial: '{"6":[720,1440]}' | null }],
+// * B17 (user 2026-11-30): the working day starts at 07:00 (every line, D-shift) — calendar day D =
+//   D 07:00 → D+1 07:00 ("operational day", opDate). Off ranges are minutes since 07:00 (0 … 1440);
+//   people type / read clock times in that order (clockToOp / opToHHmm), e.g. "off from 12:00" =
+//   12:00–07:00 = [300, 1440]. A constant, not a setting: changing it moves every downtime → recompute.
+//   Date FILTERS (lists, reports, logs) stay on midnight days: localDate / dayStartUtc.
+//
+// cal = { weekly: [{ year, lineId, weekdays: '0,6', partial: '{"6":[300,1440]}' | null }],
 //         holidays: { 'YYYY-MM-DD': name | { name, range: [s, e] | null } },
 //         exceptions: { 'YYYY-MM-DD': { kind, reason, range?: [s, e] | null } } (of cal.lineId), lineId }
 const TZ_OFFSET_MS = 7 * 3600 * 1000;
@@ -21,6 +27,8 @@ const REASON_MAX = 200;
 const EXCEPTION_KINDS = ['OFF', 'WORK'];
 const DAY_MIN = 1440;
 const WHOLE = [[0, DAY_MIN]];
+const DAY_START_MIN = 7 * 60; // B17: 07:00
+const DAY_START_MS = DAY_START_MIN * 60000;
 
 const isValidDate = (d) => d instanceof Date && !Number.isNaN(d.getTime());
 const pad = (n) => String(n).padStart(2, '0');
@@ -33,6 +41,16 @@ function localDate(utc) {
 // UTC instant of local midnight starting that calendar day.
 function dayStartUtc(dateStr) {
     return Date.parse(`${dateStr}T00:00:00Z`) - TZ_OFFSET_MS;
+}
+
+// B17: the operational (calendar) day of an instant — before 07:00 belongs to the day before.
+function opDate(utc) {
+    return localDate(new Date(utc.getTime() - DAY_START_MS));
+}
+
+// B17: UTC instant when operational day D starts (D 07:00 Bangkok).
+function opDayStartUtc(dateStr) {
+    return dayStartUtc(dateStr) + DAY_START_MS;
 }
 
 function nextDate(dateStr) {
@@ -68,6 +86,17 @@ function parseHHmm(v) {
     return h * 60 + min;
 }
 const minToHHmm = (n) => `${pad(Math.floor(n / 60))}:${pad(n % 60)}`;
+
+// B17: clock minutes (0 … 1440) → minutes since 07:00. As an end, 07:00 is the end of the day (1440).
+function clockToOp(clock, isEnd) {
+    const op = (clock - DAY_START_MIN + DAY_MIN) % DAY_MIN;
+    return isEnd && op === 0 ? DAY_MIN : op;
+}
+// B17: minutes since 07:00 → 'HH:mm' clock; an end at midnight reads 24:00.
+function opToHHmm(op, isEnd = false) {
+    const clock = (op + DAY_START_MIN) % DAY_MIN;
+    return isEnd && clock === 0 ? '24:00' : minToHHmm(clock);
+}
 
 // Sorted, merged (overlapping or touching) ranges.
 function union(ranges) {
@@ -127,8 +156,8 @@ function normalDayStatus(dateStr, cal) {
 
 // Is the line off at this instant? (escalation, B15: "ดูเวลาตอนนั้น")
 function isOffAt(utc, cal) {
-    const date = localDate(utc);
-    const minute = Math.floor((utc.getTime() - dayStartUtc(date)) / 60000);
+    const date = opDate(utc);
+    const minute = Math.floor((utc.getTime() - opDayStartUtc(date)) / 60000);
     return dayStatus(date, cal).offRanges.some(([s, e]) => minute >= s && minute < e);
 }
 
@@ -141,8 +170,8 @@ function netDowntime(stoppedAt, doneAt, cal) {
 
     const deducted = [];
     let deductedMs = 0;
-    for (let day = localDate(stoppedAt); dayStartUtc(day) < end; day = nextDate(day)) {
-        const s = dayStartUtc(day);
+    for (let day = opDate(stoppedAt); opDayStartUtc(day) < end; day = nextDate(day)) {
+        const s = opDayStartUtc(day);
         if (Math.min(end, s + DAY_MS) - Math.max(start, s) <= 0) continue;
         const st = dayStatus(day, cal);
         let ms = 0;
@@ -160,11 +189,16 @@ function parseRange(body) {
     const en = body?.endTime == null || body.endTime === '' ? null : body.endTime;
     if (st == null && en == null) return { ok: true, value: { startMin: null, endMin: null } };
     if (st == null || en == null) return { ok: false, message: 'กรุณาระบุเวลาเริ่มและเวลาสิ้นสุด (หรือเว้นว่างทั้งคู่ = ทั้งวัน)' };
-    return rangeOf(parseHHmm(st), parseHHmm(en));
+    return rangeOf(st, en);
 }
-function rangeOf(a, b) {
-    if (a == null || b == null) return { ok: false, message: 'เวลาไม่ถูกต้อง (HH:mm)' };
-    if (b <= a) return { ok: false, message: 'เวลาสิ้นสุดต้องหลังเวลาเริ่ม (ไม่ข้ามเที่ยงคืน)' };
+// Clock 'HH:mm' start/end → minutes since 07:00 (B17), in that day's order 07:00 → 07:00.
+function rangeOf(startText, endText) {
+    const ca = parseHHmm(startText);
+    const cb = parseHHmm(endText);
+    if (ca == null || cb == null) return { ok: false, message: 'เวลาไม่ถูกต้อง (HH:mm)' };
+    const a = clockToOp(ca, false);
+    const b = clockToOp(cb, true);
+    if (b <= a) return { ok: false, message: 'เวลาสิ้นสุดต้องหลังเวลาเริ่ม (วันทำงาน 07:00 → 07:00 วันถัดไป)' };
     if (a === 0 && b === DAY_MIN) return { ok: true, value: { startMin: null, endMin: null } }; // = whole day
     return { ok: true, value: { startMin: a, endMin: b } };
 }
@@ -198,11 +232,9 @@ function validateWeekly(body) {
         const d = Number(k);
         if (!Number.isInteger(d) || d < 0 || d > 6) return { ok: false, message: 'วันในสัปดาห์ไม่ถูกต้อง' };
         if (days.includes(d)) return { ok: false, message: 'วันเดียวกันเป็นทั้งหยุดทั้งวันและครึ่งวันไม่ได้' };
-        const a = parseHHmm(v?.start);
-        const b = parseHHmm(v?.end);
-        if (a === 0 && b === DAY_MIN) return { ok: false, message: 'ครึ่งวันต้องไม่ใช่ 00:00–24:00 (ใช้หยุดทั้งวันแทน)' };
-        const r = rangeOf(a, b);
+        const r = rangeOf(v?.start, v?.end);
         if (!r.ok) return r;
+        if (r.value.startMin == null) return { ok: false, message: 'ครึ่งวันต้องไม่ใช่ 07:00–07:00 (ใช้หยุดทั้งวันแทน)' };
         partial[d] = [r.value.startMin, r.value.endMin];
     }
     return { ok: true, value: { year, lineId, weekdays: [...new Set(days)].sort((a, b) => a - b).join(','), partial: Object.keys(partial).length ? JSON.stringify(partial) : null } };
@@ -296,6 +328,10 @@ function parseHolidayRows(rows, existing) {
 module.exports = {
     localDate,
     dayStartUtc,
+    opDate,
+    opDayStartUtc,
+    clockToOp,
+    opToHHmm,
     weeklyFor,
     dayStatus,
     normalDayStatus,

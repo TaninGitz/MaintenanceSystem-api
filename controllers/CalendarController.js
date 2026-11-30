@@ -2,7 +2,7 @@ const prisma = require('../utils/prismaClient');
 const { logAudit } = require('../utils/auditLog');
 const { sendExcel, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
 const {
-    localDate,
+    opDate,
     dayStatus,
     normalDayStatus,
     weeklyFor,
@@ -12,7 +12,7 @@ const {
     exceptionEffectError,
     canEditLineDay,
     parseHolidayRows,
-    minToHHmm,
+    opToHHmm,
 } = require('../utils/workCalendar');
 const { loadCalendar, toDateStr, toDbDate } = require('../utils/calendarData');
 const { recomputeRange } = require('../utils/repairDowntime');
@@ -39,7 +39,7 @@ const shapeException = (e) => ({ lineId: e.lineId, date: toDateStr(e.date), kind
 async function lineEditGuard(user, lineId, date) {
     const line = await prisma.line.findFirst({ where: { id: lineId, status: 'use' }, select: { id: true } });
     if (!line) return { status: 400, message: 'ไม่พบไลน์ หรือถูกลบไปแล้ว' };
-    if (!canEditLineDay(user, date, localDate(new Date()))) {
+    if (!canEditLineDay(user, date, opDate(new Date()))) {
         return { status: 403, message: 'วันที่ผ่านมาแล้ว แก้ได้เฉพาะผู้ดูแลระบบ' };
     }
     return null;
@@ -68,7 +68,7 @@ module.exports = {
                 loadCalendar(prisma, { lineId, from, to: `${year}-${mm}-${last}` }),
                 lineId ? prisma.line.findFirst({ where: { id: lineId, status: 'use' }, select: { id: true } }) : null,
             ]);
-            const today = localDate(new Date());
+            const today = opDate(new Date()); // B17: before 07:00 is still yesterday
             const days = [];
             for (let d = 1; d <= last; d++) {
                 const date = `${year}-${mm}-${String(d).padStart(2, '0')}`;
@@ -261,8 +261,8 @@ module.exports = {
                 { header: 'เวลาเริ่ม (ว่าง = ทั้งวัน)', key: 'start', width: 22 }, // B15
                 { header: 'เวลาสิ้นสุด', key: 'end', width: 14 },
             ];
-            const hhmm = (m) => (m == null ? '' : minToHHmm(m));
-            return sendExcel(res, `holidays_${year}`, columns, rows.map((h) => ({ date: toDateStr(h.date), name: h.name, start: hhmm(h.startMin), end: hhmm(h.endMin) })));
+            const hhmm = (m, isEnd) => (m == null ? '' : opToHHmm(m, isEnd)); // B17: clock text
+            return sendExcel(res, `holidays_${year}`, columns, rows.map((h) => ({ date: toDateStr(h.date), name: h.name, start: hhmm(h.startMin, false), end: hhmm(h.endMin, true) })));
         } catch (e) {
             return res.status(500).send({ message: e.message });
         }

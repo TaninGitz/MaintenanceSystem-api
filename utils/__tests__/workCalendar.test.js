@@ -1,5 +1,7 @@
 const {
     localDate,
+    opDate,
+    opDayStartUtc,
     weeklyFor,
     dayStatus,
     netDowntime,
@@ -20,6 +22,18 @@ describe('localDate (Bangkok calendar day of a UTC instant)', () => {
         expect(localDate(new Date('2026-11-21T16:59:59Z'))).toBe('2026-11-21');
         expect(localDate(new Date('2026-11-21T17:00:00Z'))).toBe('2026-11-22'); // local midnight
         expect(localDate(bkk('2027-01-01 00:00'))).toBe('2027-01-01');
+    });
+});
+
+describe('B17 opDate / opDayStartUtc (calendar day D = D 07:00 → D+1 07:00)', () => {
+    it('before 07:00 still belongs to the previous day', () => {
+        expect(opDate(bkk('2026-11-22 06:59'))).toBe('2026-11-21');
+        expect(opDate(bkk('2026-11-22 07:00'))).toBe('2026-11-22');
+        expect(opDate(bkk('2026-11-22 00:00'))).toBe('2026-11-21'); // midnight = Saturday's night shift
+        expect(opDate(bkk('2027-01-01 03:00'))).toBe('2026-12-31');
+    });
+    it('opDayStartUtc = 07:00 Bangkok = 00:00Z', () => {
+        expect(new Date(opDayStartUtc('2026-11-22')).toISOString()).toBe('2026-11-22T00:00:00.000Z');
     });
 });
 
@@ -82,17 +96,26 @@ describe('netDowntime', () => {
         expect(r.deducted).toEqual([]);
     });
 
-    it('starts inside an off day → only the rest of that day is deducted', () => {
+    it('starts inside an off day → only the rest of that day (to 07:00 next morning) is deducted', () => {
         const r = netDowntime(bkk('2026-11-22 15:30'), bkk('2026-11-23 10:00'), cal());
         expect(r.grossMin).toBe(18 * 60 + 30);
-        expect(r.deducted).toEqual([{ date: '2026-11-22', minutes: 8 * 60 + 30, reason: 'weekly', name: null }]);
-        expect(r.netMin).toBe(10 * 60);
+        expect(r.deducted).toEqual([{ date: '2026-11-22', minutes: 15 * 60 + 30, reason: 'weekly', name: null }]); // Sun 15:30 → Mon 07:00
+        expect(r.netMin).toBe(3 * 60); // Mon 07:00 → 10:00
     });
 
-    it('ends inside an off day', () => {
+    it('B17: Saturday night shift runs to Sunday 07:00 — not deducted', () => {
         const r = netDowntime(bkk('2026-11-21 20:00'), bkk('2026-11-22 06:00'), cal());
-        expect(r.netMin).toBe(4 * 60);
-        expect(r.deducted[0].minutes).toBe(6 * 60);
+        expect(r).toEqual({ grossMin: 600, netMin: 600, deducted: [] });
+    });
+
+    it('B17 (user example): Sat 22:00 → Sun 09:00 counts to 07:00, deducts 07:00–09:00', () => {
+        const r = netDowntime(bkk('2026-11-21 22:00'), bkk('2026-11-22 09:00'), cal());
+        expect(r).toEqual({ grossMin: 660, netMin: 540, deducted: [{ date: '2026-11-22', minutes: 120, reason: 'weekly', name: null }] });
+    });
+
+    it('B17: Sunday night to Monday 07:00 is still Sunday (off)', () => {
+        const r = netDowntime(bkk('2026-11-23 02:00'), bkk('2026-11-23 08:00'), cal());
+        expect(r).toEqual({ grossMin: 360, netMin: 60, deducted: [{ date: '2026-11-22', minutes: 300, reason: 'weekly', name: null }] });
     });
 
     it('whole span inside one off day → 0', () => {
@@ -129,18 +152,18 @@ describe('netDowntime', () => {
         expect(r.netMin).toBe(4 * 1440 - 3 * 1440);
     });
 
-    it('exact local-midnight edges', () => {
-        // stop exactly when Sunday starts, done exactly when it ends → all deducted
-        const r = netDowntime(bkk('2026-11-22 00:00'), bkk('2026-11-23 00:00'), cal());
+    it('exact 07:00 edges (B17)', () => {
+        // stop exactly when Sunday starts (07:00), done exactly when it ends (Mon 07:00) → all deducted
+        const r = netDowntime(bkk('2026-11-22 07:00'), bkk('2026-11-23 07:00'), cal());
         expect(r).toEqual({ grossMin: 1440, netMin: 0, deducted: [{ date: '2026-11-22', minutes: 1440, reason: 'weekly', name: null }] });
-        // Saturday ending exactly at midnight → Sunday untouched, no 0-minute entry
-        const r2 = netDowntime(bkk('2026-11-21 20:00'), bkk('2026-11-22 00:00'), cal());
-        expect(r2).toEqual({ grossMin: 240, netMin: 240, deducted: [] });
+        // Saturday ending exactly at Sunday 07:00 → Sunday untouched, no 0-minute entry
+        const r2 = netDowntime(bkk('2026-11-21 20:00'), bkk('2026-11-22 07:00'), cal());
+        expect(r2).toEqual({ grossMin: 660, netMin: 660, deducted: [] });
     });
 
-    it('UTC day ≠ local day: 17:00Z is already the local Sunday', () => {
-        const r = netDowntime(new Date('2026-11-21T17:00:00Z'), new Date('2026-11-21T18:00:00Z'), cal());
-        expect(r.netMin).toBe(0);
+    it('UTC: Sunday starts at 00:00Z (07:00 Bangkok); 17:00Z Saturday is still Saturday', () => {
+        expect(netDowntime(new Date('2026-11-21T17:00:00Z'), new Date('2026-11-21T18:00:00Z'), cal()).netMin).toBe(60);
+        expect(netDowntime(new Date('2026-11-22T00:00:00Z'), new Date('2026-11-22T01:00:00Z'), cal()).netMin).toBe(0);
     });
 
     it('seconds: net is rounded from exact durations', () => {
