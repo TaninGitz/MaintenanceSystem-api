@@ -62,7 +62,7 @@ describe('exportRow (one Excel row per request)', () => {
     };
 
     it('Thai labels, DD/MMM/YYYY HH:mm Bangkok times, minutes as numbers', () => {
-        expect(exportRow(r, 43)).toEqual({
+        expect(exportRow(r, 43, 'BRG-6205 ลูกปืน ×2 ตัว')).toEqual({
             code: 'MR-2611-0012',
             status: 'รอยืนยัน',
             impact: 'เครื่องหยุด (Line stop)',
@@ -76,6 +76,7 @@ describe('exportRow (one Excel row per request)', () => {
             actualComponent: 'ซีล',
             cause: 'สึกหรอมาก',
             action: 'เปลี่ยน',
+            partsUsed: 'BRG-6205 ลูกปืน ×2 ตัว',
             stoppedAt: '21/Nov/2026 09:52',
             reportedAt: '21/Nov/2026 09:58',
             firstAssignedAt: '21/Nov/2026 10:04',
@@ -92,7 +93,14 @@ describe('exportRow (one Excel row per request)', () => {
 
     it('not taken / no department / cancelled → blanks, not "null"', () => {
         const x = exportRow({ ...r, status: 'CANCELLED', department: null, firstAssignedAt: null, lastDoneAt: null, downtimeNetMin: null, primaryTech: null, helpers: [], symptomCode: null, symptomOther: 'อื่นๆ' }, 0);
-        expect(x).toMatchObject({ status: 'ยกเลิก', department: '', firstAssignedAt: '', responseMin: '', downtimeNetMin: '', primaryTech: '', helpers: '', symptom: 'อื่นๆ' });
+        expect(x).toMatchObject({ partsUsed: '', status: 'ยกเลิก', department: '', firstAssignedAt: '', responseMin: '', downtimeNetMin: '', primaryTech: '', helpers: '', symptom: 'อื่นๆ' });
+    });
+
+    it('B13b: a "อะไหล่ที่ใช้" column right after การแก้ไข', () => {
+        const { EXPORT_COLUMNS } = require('../repairListFilter');
+        const keys = EXPORT_COLUMNS.map((c) => c.key);
+        expect(keys[keys.indexOf('action') + 1]).toBe('partsUsed');
+        expect(EXPORT_COLUMNS.find((c) => c.key === 'partsUsed').header).toBe('อะไหล่ที่ใช้');
     });
 
     it('fmtDateTime crosses midnight in Bangkok; EXPORT_MAX guards huge files', () => {

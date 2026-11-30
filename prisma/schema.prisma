@@ -392,6 +392,7 @@ model RepairRequest {
   reportedComponent   Component?        @relation("RepairReportedComponent", fields: [reportedComponentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   actualComponent     Component?        @relation("RepairActualComponent", fields: [actualComponentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   statusLogs          RepairStatusLog[]
+  parts               RepairPart[]
   assignments         Assignment[]
   attachments         Attachment[]
   workLogs            WorkLog[]
@@ -415,9 +416,32 @@ model RepairStatusLog {
   note       String?       @db.NVarChar(1000)
   request    RepairRequest @relation(fields: [requestId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   actor      User?         @relation(fields: [actorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  parts      RepairPart[]
 
   @@index([requestId])
   @@map("repair_status_logs")
+}
+
+// อะไหล่ในใบซ่อม (B13b, spec §6.4 / §6.2). kind USED = what the repair used (replaced as a set on DONE /
+// editDone); WAITING = what one hold round waits for (statusLogId = that ON_HOLD log row; every round
+// kept). A line is a master part (sparePartId) or "อื่นๆ" (partOther + unitOther). Rules: utils/repairParts.
+model RepairPart {
+  id          Int              @id @default(autoincrement())
+  requestId   Int
+  kind        String           @db.NVarChar(10) // USED, WAITING
+  statusLogId Int?
+  sparePartId Int?
+  partOther   String?          @db.NVarChar(100)
+  unitOther   String?          @db.NVarChar(20)
+  qty         Decimal          @db.Decimal(10, 2)
+  createdAt   DateTime         @default(now())
+  request     RepairRequest    @relation(fields: [requestId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  statusLog   RepairStatusLog? @relation(fields: [statusLogId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  sparePart   SparePart?       @relation(fields: [sparePartId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([requestId, kind])
+  @@index([sparePartId])
+  @@map("repair_parts")
 }
 
 // Who works the job (spec §7). Current members = leftAt null; current primary = role PRIMARY
@@ -499,6 +523,7 @@ model SparePart {
   createdAt      DateTime                 @default(now())
   updatedAt      DateTime                 @updatedAt
   componentTypes ComponentTypeSparePart[]
+  repairParts    RepairPart[]
 
   @@map("spare_parts")
 }

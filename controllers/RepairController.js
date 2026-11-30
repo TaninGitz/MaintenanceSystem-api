@@ -17,6 +17,8 @@ const { eventNotifications } = require('../utils/notifyRules');
 const { notify } = require('../utils/notifier');
 const { bangkokDayRange } = require('../utils/dateRange');
 const { canEditWorkLogs, validateEndEdit } = require('../utils/workLogEdit');
+const { validatePartLines, unknownPartError, mergeLines, partsText } = require('../utils/repairParts');
+const { diffFields } = require('../utils/auditDiff');
 
 // ใบแจ้งซ่อม (B6, spec §6–§8). Every action is guarded by repairFlow.allowedActions (the same
 // list the UI gets), every status change is a conditional update (WHERE status = <from>) +
@@ -39,6 +41,11 @@ const actorOf = (req) => ({ id: req.user.sub, departmentId: req.user.departmentI
 const NAME = { select: { id: true, name: true, employeeCode: true } };
 const CODE = { select: { id: true, group: true, code: true, name: true, status: true } };
 const COMP = { select: { id: true, name: true, status: true, componentTypeId: true } };
+// B13b parts: one line = master part or "อื่นๆ" (utils/repairParts)
+const PART_SELECT = {
+    id: true, kind: true, statusLogId: true, sparePartId: true, partOther: true, unitOther: true, qty: true,
+    sparePart: { select: { id: true, code: true, name: true, unit: true, status: true } },
+};
 const LIST_INCLUDE = {
     machine: { select: { id: true, code: true, name: true } },
     line: { select: { id: true, code: true, name: true, status: true, departmentId: true } },
@@ -46,6 +53,7 @@ const LIST_INCLUDE = {
     symptomCode: CODE,
     assignments: { where: { leftAt: null }, orderBy: { joinedAt: 'asc' }, include: { user: NAME } },
     workLogs: { where: { endedAt: null }, select: { userId: true } },
+    parts: { where: { kind: 'WAITING' }, orderBy: { id: 'asc' }, select: PART_SELECT },
 };
 const DETAIL_INCLUDE = {
     ...LIST_INCLUDE,
@@ -57,14 +65,16 @@ const DETAIL_INCLUDE = {
     actualComponent: COMP,
     statusLogs: { orderBy: { id: 'asc' }, include: { actor: NAME } },
     attachments: { orderBy: { id: 'asc' }, select: { id: true, stage: true, createdAt: true, uploadedById: true } },
+    parts: { orderBy: { id: 'asc' }, select: PART_SELECT },
 };
 
 // API shape: primaryTech + helpers instead of the raw arrays; memberIds / workingIds feed
 // repairFlow.allowedActions, lineDepartmentId feeds canView (B8).
-function shape({ assignments = [], workLogs = [], ...r }) {
+function shape({ assignments = [], workLogs = [], parts = [], ...r }) {
     const primary = assignments.find((a) => a.role === 'PRIMARY')?.user ?? null;
     return {
         ...r,
+        waitingParts: r.status === 'ON_HOLD' ? latestRound(parts).map(partLine) : [],
         lineDepartmentId: r.line?.departmentId ?? null,
         primaryTech: primary,
         primaryTechId: primary?.id ?? null,
@@ -72,6 +82,49 @@ function shape({ assignments = [], workLogs = [], ...r }) {
         memberIds: assignments.map((a) => a.userId),
         workingIds: workLogs.map((l) => l.userId),
     };
+}
+
+// API shape of a part line (qty Decimal → number)
+const partLine = (l) => ({ id: l.id, sparePartId: l.sparePartId, sparePart: l.sparePart, partOther: l.partOther, unitOther: l.unitOther, qty: Number(l.qty) });
+function latestRound(parts) {
+    const waiting = parts.filter((p) => p.kind === 'WAITING' && p.statusLogId != null);
+    const last = Math.max(-1, ...waiting.map((p) => p.statusLogId));
+    return waiting.filter((p) => p.statusLogId === last);
+}
+
+// Detail: used parts, every hold round (with its log row), and what the done form starts from —
+// the used list if any (rework / edit), else every round waited for merged (user 2026-11-30).
+function partsView(parts, statusLogs) {
+    const used = parts.filter((p) => p.kind === 'USED').map(partLine);
+    const rounds = statusLogs
+        .filter((l) => l.toStatus === 'ON_HOLD')
+        .map((l) => ({ statusLogId: l.id, at: l.at, note: l.note, lines: parts.filter((p) => p.kind === 'WAITING' && p.statusLogId === l.id).map(partLine) }))
+        .filter((x) => x.lines.length);
+    const waitingAll = parts.filter((p) => p.kind === 'WAITING').map(partLine);
+    const prefill = (used.length ? used : mergeLines(waitingAll)).map(({ sparePartId, partOther, unitOther, qty }) => ({ sparePartId, partOther, unitOther, qty }));
+    return { used, waitingRounds: rounds, prefill };
+}
+
+// body.parts → validated lines whose master parts are active (or already on this request).
+async function partLinesOf(client, raw, keepIds = []) {
+    const v = validatePartLines(raw);
+    if (!v.ok) throw new HttpError(400, v.message);
+    const ids = [...new Set(v.lines.filter((l) => l.sparePartId).map((l) => l.sparePartId))];
+    const active = ids.length ? await client.sparePart.findMany({ where: { id: { in: ids }, status: 'use' }, select: { id: true } }) : [];
+    const err = unknownPartError(v.lines, new Set([...active.map((p) => p.id), ...keepIds]));
+    if (err) throw new HttpError(400, err);
+    return v.lines;
+}
+const lineData = (requestId, kind, statusLogId) => (l) => ({ requestId, kind, statusLogId, sparePartId: l.sparePartId, partOther: l.partOther, unitOther: l.unitOther, qty: l.qty });
+async function linesText(client, lines) {
+    const ids = lines.filter((l) => l.sparePartId).map((l) => l.sparePartId);
+    const parts = ids.length ? await client.sparePart.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true, unit: true } }) : [];
+    return partsText(lines.map((l) => ({ ...l, sparePart: parts.find((p) => p.id === l.sparePartId) ?? null })));
+}
+// USED is one set per request: replace it
+async function replaceUsed(tx, requestId, lines) {
+    await tx.repairPart.deleteMany({ where: { requestId, kind: 'USED' } });
+    if (lines.length) await tx.repairPart.createMany({ data: lines.map(lineData(requestId, 'USED', null)) });
 }
 
 // list + export: visibility scope AND the page's filters (utils/repairListFilter).
@@ -114,7 +167,7 @@ async function activeComponentOf(client, id, machineId) {
 async function move(tx, r, to, actorId, { data = {}, note = null, at = undefined } = {}) {
     const res = await tx.repairRequest.updateMany({ where: { id: r.id, status: r.status }, data: { status: to, ...data } });
     if (res.count === 0) throw new HttpError(409, STALE);
-    await tx.repairStatusLog.create({ data: { requestId: r.id, fromStatus: r.status, toStatus: to, actorId, note, at } });
+    return tx.repairStatusLog.create({ data: { requestId: r.id, fromStatus: r.status, toStatus: to, actorId, note, at } });
 }
 
 const WORK_LOG_SELECT = {
@@ -198,8 +251,11 @@ const ACTIONS = {
     hold: async (tx, r, a, body, now) => {
         const reason = validateReason(body.reason, 'เหตุผลที่รอ / อะไหล่ที่รอ');
         if (!reason.ok) throw new HttpError(400, reason.message);
-        await move(tx, r, 'ON_HOLD', a.id, { at: now, data: { holdReason: reason.value }, note: reason.value });
+        const lines = await partLinesOf(tx, body.parts); // B13b: optional, kept per round
+        const log = await move(tx, r, 'ON_HOLD', a.id, { at: now, data: { holdReason: reason.value }, note: reason.value });
+        if (lines.length) await tx.repairPart.createMany({ data: lines.map(lineData(r.id, 'WAITING', log.id)) });
         await closeWork(tx, r.id, null, now); // spec §6.2: everyone's WorkLog stops
+        if (lines.length) return { event: { reason: `${reason.value} · รอ: ${await linesText(tx, lines)}` } };
     },
 
     resume: async (tx, r, a, body, now) => {
@@ -209,6 +265,11 @@ const ACTIONS = {
 
     done: async (tx, r, a, body, now) => {
         const v = await validateDoneInput(tx, r, body);
+        if (Array.isArray(body.parts)) {
+            // B13b (optional) — not sent = keep what a rework round already recorded
+            const used = await tx.repairPart.findMany({ where: { requestId: r.id, kind: 'USED' }, select: { sparePartId: true } });
+            await replaceUsed(tx, r.id, await partLinesOf(tx, body.parts, used.map((p) => p.sparePartId).filter(Boolean)));
+        } else if (body.parts != null) throw new HttpError(400, 'รายการอะไหล่ไม่ถูกต้อง');
         const { netMin } = await computeDowntime(tx, { ...r, lastDoneAt: now });
         await move(tx, r, 'DONE', a.id, { at: now, data: { ...v, lastDoneAt: now, downtimeNetMin: netMin } });
         await closeWork(tx, r.id, null, now);
@@ -278,7 +339,18 @@ const ACTIONS = {
             data: v,
         });
         if (res.count === 0) throw new HttpError(409, 'ข้อมูลนี้ถูกแก้ไขโดยผู้อื่นแล้ว กรุณาโหลดใหม่');
-        await logAudit(tx, { entityType: 'RepairRequest', entityId: r.id, action: 'update', actorId: a.id, before, after: v });
+        const changes = diffFields(before, v);
+        if (Array.isArray(body.parts)) {
+            const old = await tx.repairPart.findMany({ where: { requestId: r.id, kind: 'USED' }, orderBy: { id: 'asc' }, select: PART_SELECT });
+            const lines = await partLinesOf(tx, body.parts, old.map((p) => p.sparePartId).filter(Boolean));
+            const from = partsText(old);
+            const to = await linesText(tx, lines);
+            if (from !== to) {
+                await replaceUsed(tx, r.id, lines);
+                changes.partsUsed = { from: from || null, to: to || null };
+            }
+        }
+        await logAudit(tx, { entityType: 'RepairRequest', entityId: r.id, action: 'update', actorId: a.id, changes });
     },
 };
 
@@ -315,12 +387,12 @@ module.exports = {
             if (total > EXPORT_MAX) throw new HttpError(400, `ข้อมูล ${total} ใบ เกิน ${EXPORT_MAX} ใบ — กรุณากรองช่วงวันที่ให้แคบลง`);
             const rows = await prisma.repairRequest.findMany({
                 where,
-                include: { ...LIST_INCLUDE, department: { select: { code: true, name: true } }, causeCode: CODE, actionCode: CODE, actualComponent: COMP },
+                include: { ...LIST_INCLUDE, parts: { where: { kind: 'USED' }, orderBy: { id: 'asc' }, select: PART_SELECT }, department: { select: { code: true, name: true } }, causeCode: CODE, actionCode: CODE, actualComponent: COMP },
                 orderBy: { reportedAt: 'desc' },
             });
             const now = new Date();
             const logs = rows.length ? await prisma.workLog.findMany({ where: { requestId: { in: rows.map((r) => r.id) } }, select: { requestId: true, userId: true, startedAt: true, endedAt: true } }) : [];
-            const out = rows.map((r) => exportRow(shape(r), manMinutes(logs.filter((l) => l.requestId === r.id), now).totalMin));
+            const out = rows.map((r) => exportRow(shape(r), manMinutes(logs.filter((l) => l.requestId === r.id), now).totalMin, partsText(r.parts)));
             return sendExcel(res, 'repair_requests', EXPORT_COLUMNS, out);
         } catch (e) {
             return fail(res, e);
@@ -356,7 +428,7 @@ module.exports = {
             const timeline = buildTimeline(r, r.statusLogs, assignments);
             // B7c: every time block (badges autoCut / edited) + whether I may shorten them
             const workLogs = logs.map(({ editedBy, ...l }) => ({ ...l, editedByName: editedBy?.name ?? null }));
-            return res.send({ result: { ...s, downtime, team, manHourMin, myActiveWork, segments, timing, timeline, workLogs, canEditLogs: canEditWorkLogs(actor), allowedActions: allowedActions(s, actor) } });
+            return res.send({ result: { ...s, downtime, team, manHourMin, myActiveWork, segments, timing, timeline, workLogs, parts: partsView(r.parts, r.statusLogs), canEditLogs: canEditWorkLogs(actor), allowedActions: allowedActions(s, actor) } });
         } catch (e) {
             return fail(res, e);
         }

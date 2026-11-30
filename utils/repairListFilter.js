@@ -57,6 +57,7 @@ const EXPORT_COLUMNS = [
     { header: 'จุดเสียจริง', key: 'actualComponent', width: 22 },
     { header: 'สาเหตุ', key: 'cause', width: 22 },
     { header: 'การแก้ไข', key: 'action', width: 22 },
+    { header: 'อะไหล่ที่ใช้', key: 'partsUsed', width: 36 }, // B13b repairParts.partsText
     { header: 'เครื่องหยุด', key: 'stoppedAt', width: 18 },
     { header: 'แจ้ง', key: 'reportedAt', width: 18 },
     { header: 'รับเรื่อง', key: 'firstAssignedAt', width: 18 },
@@ -70,7 +71,7 @@ const EXPORT_COLUMNS = [
     { header: 'Man-hour (นาที)', key: 'manHourMin', width: 14 },
 ];
 
-function exportRow(r, manHourMin) {
+function exportRow(r, manHourMin, partsUsed = '') {
     return {
         code: r.code,
         status: STATUS_TH[r.status] ?? r.status,
@@ -85,6 +86,7 @@ function exportRow(r, manHourMin) {
         actualComponent: r.actualComponent?.name ?? '',
         cause: r.causeCode?.name ?? r.causeOther ?? '',
         action: r.actionCode?.name ?? r.actionOther ?? '',
+        partsUsed,
         stoppedAt: fmtDateTime(r.stoppedAt),
         reportedAt: fmtDateTime(r.reportedAt),
         firstAssignedAt: fmtDateTime(r.firstAssignedAt),

@@ -1,6 +1,6 @@
 const prisma = require('../utils/prismaClient');
 const { logAudit } = require('../utils/auditLog');
-const { validateSparePartInput, parseSparePartRows, sparePartImportSummary, SPARE_PART_IMPORT_MAX, SPARE_PART_COLUMNS } = require('../utils/sparePart');
+const { pickPartOptions, validateSparePartInput, parseSparePartRows, sparePartImportSummary, SPARE_PART_IMPORT_MAX, SPARE_PART_COLUMNS } = require('../utils/sparePart');
 const { resolveTypeLinks, withTypes, TYPES_INCLUDE } = require('../utils/componentTypeLinks');
 const { sendExcel, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
 
@@ -18,8 +18,13 @@ function auditRow(p) {
 
 module.exports = {
     // ?q= code/name contains ?includeInactive=1
+    // Dropdown (B13b): ?pick=1&componentTypeId= → active parts, bound to that type first (pickPartOptions)
     list: async (req, res) => {
         try {
+            if (req.query.pick === '1') {
+                const rows = await prisma.sparePart.findMany({ where: { status: 'use' }, include: TYPES_INCLUDE });
+                return res.send({ results: pickPartOptions(rows.map(withTypes), parseInt(req.query.componentTypeId) || null) });
+            }
             const q = String(req.query.q ?? '').trim();
             const rows = await prisma.sparePart.findMany({
                 where: {

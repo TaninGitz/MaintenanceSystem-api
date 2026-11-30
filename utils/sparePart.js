@@ -71,4 +71,16 @@ function sparePartImportSummary(rows) {
     return out;
 }
 
-module.exports = { SPARE_PART_IMPORT_MAX, SPARE_PART_COLUMNS, validateSparePartInput, parseSparePartRows, sparePartImportSummary };
+// Dropdown for a repair (B13b): every active part — those bound to the component's type first,
+// then general ones, then the rest (not hidden: a part may fit a type nobody linked yet). By code.
+function pickPartOptions(parts, componentTypeId) {
+    const rank = (p) => (componentTypeId != null && p.componentTypeIds.includes(componentTypeId) ? 0 : p.componentTypeIds.length === 0 ? 1 : 2);
+    const MATCH = ['type', 'general', 'other'];
+    return parts
+        .filter((p) => p.status === 'use')
+        .map((p) => ({ ...p, rank: rank(p) }))
+        .sort((a, b) => a.rank - b.rank || (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
+        .map(({ rank: r, ...p }) => ({ ...p, match: MATCH[r] }));
+}
+
+module.exports = { pickPartOptions, SPARE_PART_IMPORT_MAX, SPARE_PART_COLUMNS, validateSparePartInput, parseSparePartRows, sparePartImportSummary };
