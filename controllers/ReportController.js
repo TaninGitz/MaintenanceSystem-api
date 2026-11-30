@@ -5,6 +5,7 @@ const { reportFilter, kpi, downtimeBy, componentBreakdown, pareto, manHourByTech
 const { loadCalendar } = require('../utils/calendarData');
 const { localDate, netDowntime } = require('../utils/workCalendar');
 const { sendExcelWorkbook } = require('../utils/excelHelper');
+const { partsUsage, partsWaiting, partsSheets } = require('../utils/partsReport');
 
 // รายงาน / KPI (B11, spec §11). Counting lives in utils/repairReport; this only loads rows.
 // Routes are guarded by report.view.dept | report.view.all — the scope itself is in reportFilter.
@@ -33,6 +34,9 @@ const ROW_SELECT = {
     symptomCode: SLIM,
     causeCode: SLIM,
     actionCode: SLIM,
+    // B13c parts report: used + waited-for lines, and the status logs that time each hold round
+    parts: { select: { kind: true, statusLogId: true, sparePartId: true, partOther: true, unitOther: true, qty: true, sparePart: { select: { id: true, code: true, name: true, unit: true } } } },
+    statusLogs: { select: { id: true, toStatus: true, at: true } },
 };
 
 class HttpError extends Error {
@@ -70,6 +74,7 @@ async function buildSummary(req) {
         mtbf: await buildMtbf(req, actor, rows, now),
         repeat: { minCount: S.REPEAT_FAILURE_MIN, groups: repeatFailures(rows, S.REPEAT_FAILURE_MIN) },
         accuracy: componentAccuracy(rows),
+        parts: { used: partsUsage(rows), waiting: partsWaiting(rows, now) },
         backlog: await buildBacklog(req, actor, now),
     };
 }
@@ -122,7 +127,8 @@ module.exports = {
     // same filters → .xlsx, one sheet per section
     export: async (req, res) => {
         try {
-            return await sendExcelWorkbook(res, 'repair_report', exportSheets(await buildSummary(req)));
+            const s = await buildSummary(req);
+            return await sendExcelWorkbook(res, 'repair_report', [...exportSheets(s), ...partsSheets(s.parts)]);
         } catch (e) {
             return fail(res, e);
         }
