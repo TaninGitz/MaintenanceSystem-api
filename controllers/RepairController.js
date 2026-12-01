@@ -39,6 +39,14 @@ class HttpError extends Error {
 
 const actorOf = (req) => ({ id: req.user.sub, departmentId: req.user.departmentId ?? null, permissions: req.user.permissions ?? [] });
 const NAME = { select: { id: true, name: true, employeeCode: true } };
+// B19 avatars: which of these users have a photo. Never add photoPath to NAME — it would ship the
+// path (served by the unauthenticated /uploads) in every repair response.
+async function photoIdsOf(ids) {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (!unique.length) return [];
+    const rows = await prisma.user.findMany({ where: { id: { in: unique }, photoPath: { not: null } }, select: { id: true } });
+    return rows.map((u) => u.id);
+}
 const CODE = { select: { id: true, group: true, code: true, name: true, status: true } };
 const COMP = { select: { id: true, name: true, status: true, componentTypeId: true } };
 // B13b parts: one line = master part or "อื่นๆ" (utils/repairParts)
@@ -428,7 +436,8 @@ module.exports = {
             const timeline = buildTimeline(r, r.statusLogs, assignments);
             // B7c: every time block (badges autoCut / edited) + whether I may shorten them
             const workLogs = logs.map(({ editedBy, ...l }) => ({ ...l, editedByName: editedBy?.name ?? null }));
-            return res.send({ result: { ...s, downtime, team, manHourMin, myActiveWork, segments, timing, timeline, workLogs, parts: partsView(r.parts, r.statusLogs), canEditLogs: canEditWorkLogs(actor), allowedActions: allowedActions(s, actor) } });
+            const photoIds = await photoIdsOf([r.reportedById, s.primaryTech?.id, ...assignments.map((a) => a.userId)]); // B19 avatars
+            return res.send({ result: { ...s, photoIds, downtime, team, manHourMin, myActiveWork, segments, timing, timeline, workLogs, parts: partsView(r.parts, r.statusLogs), canEditLogs: canEditWorkLogs(actor), allowedActions: allowedActions(s, actor) } });
         } catch (e) {
             return fail(res, e);
         }
@@ -679,11 +688,9 @@ module.exports = {
                 const s = shape(r);
                 return { ...s, allowedActions: allowedActions(s, actor) };
             });
-            // B19 avatars: ids (team + technicians) that have a photo — never the path (/uploads is public)
-            const userIds = [...new Set([...techs.map((u) => u.id), ...rows.flatMap((r) => r.assignments.map((a) => a.userId))])];
-            const withPhoto = userIds.length ? await prisma.user.findMany({ where: { id: { in: userIds }, photoPath: { not: null } }, select: { id: true } }) : [];
+            const photoIds = await photoIdsOf([...techs.map((u) => u.id), ...rows.flatMap((r) => r.assignments.map((a) => a.userId))]); // B19
             return res.send({
-                photoIds: withPhoto.map((u) => u.id),
+                photoIds,
                 escalateMin: S.ESCALATE_OPEN_MIN,
                 summary: boardSummary(cards, now, S.ESCALATE_OPEN_MIN),
                 columns: boardColumns(cards),
