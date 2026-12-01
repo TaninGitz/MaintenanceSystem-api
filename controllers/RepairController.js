@@ -679,7 +679,11 @@ module.exports = {
                 const s = shape(r);
                 return { ...s, allowedActions: allowedActions(s, actor) };
             });
+            // B19 avatars: ids (team + technicians) that have a photo — never the path (/uploads is public)
+            const userIds = [...new Set([...techs.map((u) => u.id), ...rows.flatMap((r) => r.assignments.map((a) => a.userId))])];
+            const withPhoto = userIds.length ? await prisma.user.findMany({ where: { id: { in: userIds }, photoPath: { not: null } }, select: { id: true } }) : [];
             return res.send({
+                photoIds: withPhoto.map((u) => u.id),
                 escalateMin: S.ESCALATE_OPEN_MIN,
                 summary: boardSummary(cards, now, S.ESCALATE_OPEN_MIN),
                 columns: boardColumns(cards),

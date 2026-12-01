@@ -4,6 +4,10 @@ const { logAudit } = require('../utils/auditLog');
 const { validateUserInput, guardUserChange, tempPassword, sameRoles } = require('../utils/userInput');
 const { IMPORT_MAX, TEMPLATE_COLUMNS, parseImportRows, importSummary } = require('../utils/userImport');
 const { sendExcel, workbookBase64, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
+const { savePhoto, getFullPath } = require('../utils/storageProvider');
+const { pickPhotoFile } = require('../utils/photoFile');
+
+const PHOTO_BOX = 512; // B19 profile photo: fit inside 512×512 (shown ≤ 96 px; 512 covers 2×–4× screens)
 
 // ผู้ใช้ (B12a, spec §4.2–§4.3). Routes: user.manage (ADMIN). Rules in utils/userInput (pure).
 // - never delete: status 'use' / 'inactive'; the employee code is the login id, never reused
@@ -138,8 +142,9 @@ module.exports = {
                     },
                 }),
             ]);
-            const results = rows.map(({ roles, authCredential, _count, ...u }) => ({
-                ...u,
+            const results = rows.map(({ roles, authCredential, _count, photoPath, ...u }) => ({
+                ...u, // photoPath stays server-side (B19 — /uploads is public)
+                hasPhoto: !!photoPath,
                 roles: roleNames({ roles }),
                 hasPassword: !!authCredential,
                 mustChangePassword: authCredential?.mustChangePassword ?? false,
@@ -250,6 +255,64 @@ module.exports = {
                 await logAudit(tx, { entityType: 'User', entityId: id, action: 'update', actorId: req.user.sub, changes: { password: { from: null, to: 'reset (รหัสชั่วคราว)' } } });
             });
             return res.send({ message: 'success', result: { tempPassword: pw.plain } });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // ---- รูปพนักงาน (B19) ----------------------------------------------------------------------
+    // PUT multipart field "photo" (exactly one). Replacing/removing never deletes the old file
+    // (UUID names; retention rule = no auto-delete). Both return the new updatedAt so an open
+    // edit form can keep its optimistic-lock token (the photo change bumps updatedAt).
+    setPhoto: async (req, res) => {
+        try {
+            const id = posInt(req.params.id);
+            if (!id) throw new HttpError(404, NOT_FOUND);
+            const picked = pickPhotoFile(req.files?.photo);
+            if (picked.error) throw new HttpError(400, picked.error);
+            const t = await prisma.user.findUnique({ where: { id }, select: { id: true, employeeCode: true, photoPath: true } });
+            if (!t) throw new HttpError(404, NOT_FOUND);
+            let rel;
+            try {
+                rel = await savePhoto(picked.file.data, `users/${t.employeeCode.replace(/[^\w-]/g, '_')}`, { box: PHOTO_BOX }); // sharp → rejects non-images
+            } catch {
+                throw new HttpError(400, `อ่านรูป ${picked.file.name} ไม่ได้`);
+            }
+            const u = await prisma.$transaction(async (tx) => {
+                const row = await tx.user.update({ where: { id }, data: { photoPath: rel }, select: { updatedAt: true } });
+                await logAudit(tx, { entityType: 'User', entityId: id, action: 'update', actorId: req.user.sub, changes: { photo: { from: t.photoPath ? 'มีรูป' : null, to: 'อัปโหลดรูปใหม่' } } });
+                return row;
+            });
+            return res.send({ message: 'success', result: { updatedAt: u.updatedAt } });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    removePhoto: async (req, res) => {
+        try {
+            const id = posInt(req.params.id);
+            if (!id) throw new HttpError(404, NOT_FOUND);
+            const u = await prisma.$transaction(async (tx) => {
+                const t = await tx.user.findUnique({ where: { id }, select: { photoPath: true, updatedAt: true } });
+                if (!t) throw new HttpError(404, NOT_FOUND);
+                if (!t.photoPath) return t; // already none — idempotent
+                const row = await tx.user.update({ where: { id }, data: { photoPath: null }, select: { updatedAt: true } });
+                await logAudit(tx, { entityType: 'User', entityId: id, action: 'update', actorId: req.user.sub, changes: { photo: { from: 'มีรูป', to: null } } });
+                return row;
+            });
+            return res.send({ message: 'success', result: { updatedAt: u.updatedAt } });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // GET — any signed-in user (avatars appear wherever names do). 404 = no photo → initials.
+    photo: async (req, res) => {
+        try {
+            const u = await prisma.user.findUnique({ where: { id: posInt(req.params.id) ?? 0 }, select: { photoPath: true } });
+            if (!u?.photoPath) throw new HttpError(404, 'ไม่มีรูป');
+            return res.sendFile(getFullPath(u.photoPath), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-cache' } });
         } catch (e) {
             return fail(res, e);
         }

@@ -62,6 +62,10 @@ app.post('/api/user/create', authGuard, requirePermission('user.manage'), (req, 
 app.put('/api/user/update', authGuard, requirePermission('user.manage'), (req, res) => userController.update(req, res));
 app.put('/api/user/status', authGuard, requirePermission('user.manage'), (req, res) => userController.setStatus(req, res));
 app.post('/api/user/:id/reset-password', authGuard, requirePermission('user.manage'), (req, res) => userController.resetPassword(req, res));
+// B19 รูปพนักงาน — change: user.manage · read: any signed-in user (never via /uploads: path stays server-side)
+app.put('/api/user/:id/photo', authGuard, requirePermission('user.manage'), (req, res) => userController.setPhoto(req, res));
+app.delete('/api/user/:id/photo', authGuard, requirePermission('user.manage'), (req, res) => userController.removePhoto(req, res));
+app.get('/api/user/:id/photo', authGuard, (req, res) => userController.photo(req, res));
 // B12b — cards + login history (user.manage); rules in utils/cardAdmin
 app.get('/api/user/:id/cards', authGuard, requirePermission('user.manage'), (req, res) => cardController.list(req, res));
 app.post('/api/user/:id/cards', authGuard, requirePermission('user.manage'), (req, res) => cardController.bind(req, res));

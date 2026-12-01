@@ -68,6 +68,7 @@ async function issueSession(res, auth, oldTokenHash, loginMethod) {
             employeeCode: auth.user.employeeCode,
             departmentId: auth.user.departmentId,
             roles: auth.roles,
+            hasPhoto: !!auth.user.photoPath, // B19 — never the path itself
         },
         mustChangePassword,
         loginMethod,

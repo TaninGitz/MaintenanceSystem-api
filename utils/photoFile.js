@@ -1,0 +1,15 @@
+// B19 — check the one photo sent to PUT /api/user/:id/photo (pure; Jest: __tests__/photoFile.test.js).
+// `raw` = req.files.<field> from express-fileupload: one object, or an array when the field repeats.
+// Only a cheap first gate — sharp re-encodes the image and rejects anything that isn't really one.
+const MAX_PHOTO_BYTES = 15 * 1024 * 1024; // same limit as repair photos
+
+function pickPhotoFile(raw) {
+    const files = raw ? (Array.isArray(raw) ? raw : [raw]) : [];
+    if (!files.length) return { error: 'กรุณาเลือกรูป' };
+    if (files.length > 1) return { error: 'เลือกได้รูปเดียว' };
+    const [file] = files;
+    if (!/^image\//.test(file.mimetype ?? '') || file.size > MAX_PHOTO_BYTES) return { error: 'รองรับเฉพาะไฟล์รูป ขนาดไม่เกิน 15 MB' };
+    return { file };
+}
+
+module.exports = { pickPhotoFile, MAX_PHOTO_BYTES };

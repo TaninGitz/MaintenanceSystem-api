@@ -70,6 +70,9 @@ model User {
   // role — enforced when users are created/edited (B12), not here (avoids seed data in migrations).
   departmentId      Int?
   status            String            @default("use") // use, inactive (spec §4.3: never delete — deactivate)
+  // B19 — relative path under UPLOAD_ROOT (users/…/<uuid>.jpg). NEVER send to the client: /uploads
+  // is served without auth → clients get `hasPhoto` and read GET /api/user/:id/photo instead.
+  photoPath         String?           @db.NVarChar(500)
   createdAt         DateTime          @default(now())
   updatedAt         DateTime          @updatedAt
   department        Department?       @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
