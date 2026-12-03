@@ -18,6 +18,7 @@ const { bangkokDayRange } = require('./dateRange');
 const { manMinutes } = require('./repairTeam');
 const { fmtDateTime, STATUS_TH } = require('./repairListFilter');
 const { localDate } = require('./workCalendar');
+const { actorDeptIds, deptFilter } = require('./userDepartments');
 
 const posInt = (v) => (/^\d+$/.test(String(v ?? '')) && Number(v) > 0 ? Number(v) : null);
 const NOTHING = { id: -1 };
@@ -28,7 +29,8 @@ function reportFilter(query, actor) {
     const and = [{ status: { not: 'CANCELLED' } }];
     const perms = actor.permissions ?? [];
     if (!perms.includes('report.view.all')) {
-        and.push(perms.includes('report.view.dept') && actor.departmentId != null ? deptWhere(actor.departmentId) : NOTHING);
+        const mine = actorDeptIds(actor); // B25: home + looked-after departments
+        and.push(perms.includes('report.view.dept') && mine.length ? deptWhere(deptFilter(mine)) : NOTHING);
     }
     const lineId = posInt(query.lineId);
     if (lineId) and.push({ lineId });
@@ -168,7 +170,8 @@ function machineScope(query, actor) {
     const and = [{ status: 'use' }];
     const perms = actor.permissions ?? [];
     if (!perms.includes('report.view.all')) {
-        and.push(perms.includes('report.view.dept') && actor.departmentId != null ? { line: { departmentId: actor.departmentId } } : NOTHING);
+        const mine = actorDeptIds(actor);
+        and.push(perms.includes('report.view.dept') && mine.length ? { line: { departmentId: deptFilter(mine) } } : NOTHING);
     }
     const lineId = posInt(query.lineId);
     if (lineId) and.push({ lineId });

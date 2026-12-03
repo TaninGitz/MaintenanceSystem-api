@@ -5,7 +5,8 @@
 //            departmentId = the reporter's department at report time (whose REQUESTER_LEAD
 //            confirms/reworks) · memberIds = everyone currently in the job (primary + helpers,
 //            B7) · workingIds = people with an open WorkLog on it
-// actor   = { id, departmentId, permissions: string[] | Set }        (req.user → actorOf)
+// actor   = { id, departmentId, departmentIds?, permissions: string[] | Set }   (req.user → actorOf)
+const { inMyDepts } = require('./userDepartments');
 const P = require('./repairPolicy');
 
 const TEAM_STATUSES = ['ASSIGNED', 'IN_PROGRESS', 'ON_HOLD', 'REWORK'];
@@ -32,9 +33,10 @@ const ACTION_TARGET = {
 };
 
 const has = (actor, code) => (actor.permissions instanceof Set ? actor.permissions.has(code) : (actor.permissions ?? []).includes(code));
-const sameDept = (r, actor) => actor.departmentId != null && actor.departmentId === r.departmentId;
+// B25: "my department" = home + the departments the actor looks after (token departmentIds)
+const sameDept = (r, actor) => inMyDepts(actor, r.departmentId);
 // request.lineDepartmentId = the department owning the request's line (now, not a snapshot)
-const lineOfMyDept = (r, actor) => actor.departmentId != null && r.lineDepartmentId === actor.departmentId;
+const lineOfMyDept = (r, actor) => inMyDepts(actor, r.lineDepartmentId);
 // B8c (user 2026-11-23): the reporting department's lead OR the line owner's lead accepts the machine
 const confirmer = (r, a) => has(a, 'repair.confirm') && (sameDept(r, a) || lineOfMyDept(r, a));
 

@@ -6,10 +6,11 @@ const ACCESS_TOKEN_EXPIRES_IN = '15m';
 // Short-lived access token — carries roles + permissions so requirePermission() can
 // authorize per-route without a DB hit. Keep the payload small.
 // employeeCode/departmentId let the UI show who's in and scope "my department" views (spec §3).
+// departmentIds (B25) = home + looked-after departments — what every "my department" rule checks.
 // loginMethod ('password' | 'card') drives the idle timeout (B2c).
-function signAccessToken({ userId, name, employeeCode, departmentId, roles, permissions, mustChangePassword, loginMethod }) {
+function signAccessToken({ userId, name, employeeCode, departmentId, departmentIds, roles, permissions, mustChangePassword, loginMethod }) {
     return jwt.sign(
-        { sub: userId, name, employeeCode, departmentId, roles, permissions, mustChangePassword, loginMethod },
+        { sub: userId, name, employeeCode, departmentId, departmentIds, roles, permissions, mustChangePassword, loginMethod },
         process.env.SECRET_KEY,
         { expiresIn: ACCESS_TOKEN_EXPIRES_IN }
     );

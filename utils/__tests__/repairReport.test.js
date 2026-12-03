@@ -1,4 +1,4 @@
-const { reportFilter, kpi, downtimeBy, componentBreakdown, pareto, manHourByTech, exportSheets } = require('../repairReport');
+const { reportFilter, machineScope, kpi, downtimeBy, componentBreakdown, pareto, manHourByTech, exportSheets } = require('../repairReport');
 
 const T = (hhmm, day = '2026-11-10') => new Date(`${day}T${hhmm}:00+07:00`);
 const M1 = { id: 1, code: 'M-PRESS-01', name: 'Press 1' };
@@ -39,6 +39,17 @@ describe('reportFilter (scope + filters — B11)', () => {
     it('view.dept: reported by the department OR on a line of the department (like repair scopeWhere)', () => {
         const r = reportFilter({}, DEPT).value;
         expect(r).toContainEqual({ OR: [{ departmentId: 10 }, { line: { departmentId: 10 } }] });
+    });
+
+    it('B25: view.dept with extra departments → any of them (reporter or line owner)', () => {
+        const r = reportFilter({}, { ...DEPT, departmentIds: [10, 20] }).value;
+        expect(r).toContainEqual({ OR: [{ departmentId: { in: [10, 20] } }, { line: { departmentId: { in: [10, 20] } } }] });
+    });
+
+    it('B25: machineScope (MTBF) with extra departments → their lines', () => {
+        expect(machineScope({}, { ...DEPT, departmentIds: [10, 20] }).AND).toContainEqual({ line: { departmentId: { in: [10, 20] } } });
+        expect(machineScope({}, DEPT).AND).toContainEqual({ line: { departmentId: 10 } });
+        expect(machineScope({}, { ...DEPT, departmentId: null }).AND).toContainEqual({ id: -1 });
     });
 
     it('view.dept without a department sees nothing', () => {

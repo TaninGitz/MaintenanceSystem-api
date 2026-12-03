@@ -12,7 +12,11 @@ async function resolve(tx, to) {
         return (await tx.user.findMany({ where: { id: { in: ids }, status: 'use' }, select: { id: true } })).map((u) => u.id);
     }
     if (to.roles) return (await tx.user.findMany({ where: ACTIVE_ROLE(to.roles), select: { id: true } })).map((u) => u.id);
-    if (to.deptLeads != null) return (await tx.user.findMany({ where: { ...ACTIVE_ROLE(['REQUESTER_LEAD']), departmentId: to.deptLeads }, select: { id: true } })).map((u) => u.id);
+    // B25: line leads of that department = home department OR looking after it
+    if (to.deptLeads != null) {
+        const ofDept = { OR: [{ departmentId: to.deptLeads }, { extraDepartments: { some: { departmentId: to.deptLeads } } }] };
+        return (await tx.user.findMany({ where: { ...ACTIVE_ROLE(['REQUESTER_LEAD']), ...ofDept }, select: { id: true } })).map((u) => u.id);
+    }
     return [];
 }
 

@@ -6,6 +6,7 @@ const { IMPORT_MAX, TEMPLATE_COLUMNS, parseImportRows, importSummary } = require
 const { sendExcel, workbookBase64, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
 const { savePhoto, getFullPath } = require('../utils/storageProvider');
 const { pickPhotoFile } = require('../utils/photoFile');
+const { parseExtraDepartmentIds } = require('../utils/userDepartments');
 
 const PHOTO_BOX = 512; // B19 profile photo: fit inside 512×512 (shown ≤ 96 px; 512 covers 2×–4× screens)
 
@@ -64,6 +65,19 @@ async function checkDepartment(tx, departmentId) {
 }
 
 const revokeSessions = (tx, userId) => tx.refreshToken.deleteMany({ where: { userId } });
+
+// B25 — departments looked after besides the home one. Replaced as a whole; no sign-out needed: every
+// token refresh (≤ 15 min) reloads them (AuthController.loadUserAuth).
+async function checkDepartments(tx, ids) {
+    if (!ids.length) return;
+    const found = await tx.department.count({ where: { id: { in: ids }, status: 'use' } });
+    if (found !== ids.length) throw new HttpError(400, 'ไม่พบแผนกที่ดูแลเพิ่ม หรือถูกลบแล้ว');
+}
+async function setExtraDepartments(tx, userId, ids) {
+    await tx.userDepartment.deleteMany({ where: { userId } });
+    if (ids.length) await tx.userDepartment.createMany({ data: ids.map((departmentId) => ({ userId, departmentId })) });
+}
+const idsText = (ids) => [...ids].sort((a, b) => a - b).join(', ') || '—';
 const hashTemp = async () => {
     const plain = tempPassword();
     return { plain, hash: await bcrypt.hash(plain, 10) };
@@ -137,13 +151,15 @@ module.exports = {
                     include: {
                         ...ROLE_NAMES,
                         department: { select: { id: true, code: true, name: true, status: true } },
+                        extraDepartments: { where: { department: { status: 'use' } }, select: { department: { select: { id: true, code: true, name: true } } } }, // B25
                         authCredential: { select: { mustChangePassword: true } },
                         _count: { select: { cards: { where: { status: 'active' } } } },
                     },
                 }),
             ]);
-            const results = rows.map(({ roles, authCredential, _count, photoPath, ...u }) => ({
+            const results = rows.map(({ roles, authCredential, _count, photoPath, extraDepartments, ...u }) => ({
                 ...u, // photoPath stays server-side (B19 — /uploads is public)
+                extraDepartments: extraDepartments.map((d) => d.department).sort((a, b) => a.code.localeCompare(b.code)),
                 hasPhoto: !!photoPath,
                 roles: roleNames({ roles }),
                 hasPassword: !!authCredential,
@@ -156,21 +172,26 @@ module.exports = {
         }
     },
 
-    // body { employeeCode, name, departmentId, roles[] } → { id, tempPassword } (shown once)
+    // body { employeeCode, name, departmentId, roles[], extraDepartmentIds?[] } → { id, tempPassword } (shown once)
     create: async (req, res) => {
         try {
             const input = validateUserInput(req.body, { create: true });
             if (!input.ok) throw new HttpError(400, input.message);
             const v = input.value;
+            const extra = parseExtraDepartmentIds(req.body.extraDepartmentIds, v.departmentId);
+            if (!extra.ok) throw new HttpError(400, extra.message);
+            const extraIds = extra.value ?? [];
             const pw = await hashTemp();
             const created = await prisma.$transaction(async (tx) => {
                 if (await tx.user.findFirst({ where: { employeeCode: v.employeeCode }, select: { id: true } })) throw new HttpError(400, DUPLICATE);
                 await checkDepartment(tx, v.departmentId);
+                await checkDepartments(tx, extraIds);
                 const ids = await roleIds(tx, v.roles);
                 const u = await tx.user.create({ data: { employeeCode: v.employeeCode, name: v.name, departmentId: v.departmentId, status: 'use' } });
                 await tx.userRole.createMany({ data: ids.map((roleId) => ({ userId: u.id, roleId })) });
                 await tx.authCredential.create({ data: { userId: u.id, passwordHash: pw.hash, mustChangePassword: true } });
-                await logAudit(tx, { entityType: 'User', entityId: u.id, action: 'create', actorId: req.user.sub, after: { employeeCode: u.employeeCode, name: u.name, departmentId: u.departmentId, roles: v.roles.join(', ') } });
+                await setExtraDepartments(tx, u.id, extraIds);
+                await logAudit(tx, { entityType: 'User', entityId: u.id, action: 'create', actorId: req.user.sub, after: { employeeCode: u.employeeCode, name: u.name, departmentId: u.departmentId, roles: v.roles.join(', '), ...(extraIds.length ? { extraDepartmentIds: idsText(extraIds) } : {}) } });
                 return u;
             });
             return res.send({ message: 'success', result: { id: created.id, tempPassword: pw.plain } });
@@ -179,7 +200,8 @@ module.exports = {
         }
     },
 
-    // body { id, name, departmentId, roles[], updatedAt? } — the employee code never changes
+    // body { id, name, departmentId, roles[], extraDepartmentIds?[], updatedAt? } — the employee code never
+    // changes; extraDepartmentIds not sent = keep them (B25)
     update: async (req, res) => {
         try {
             const id = posInt(req.body.id);
@@ -187,12 +209,15 @@ module.exports = {
             const input = validateUserInput(req.body, { create: false });
             if (!input.ok) throw new HttpError(400, input.message);
             const v = input.value;
+            const extra = parseExtraDepartmentIds(req.body.extraDepartmentIds, v.departmentId);
+            if (!extra.ok) throw new HttpError(400, extra.message);
             await prisma.$transaction(async (tx) => {
                 await lockAdmins(tx);
                 const t = await loadTarget(tx, id);
                 const err = guardUserChange({ actorId: req.user.sub, target: { id: t.id, status: t.status, roles: t.roleList }, next: { roles: v.roles }, activeAdmins: await countActiveAdmins(tx) });
                 if (err) throw new HttpError(400, err);
                 await checkDepartment(tx, v.departmentId);
+                if (extra.value) await checkDepartments(tx, extra.value);
                 const ids = await roleIds(tx, v.roles);
                 const upd = await tx.user.updateMany({ where: { id, ...(req.body.updatedAt ? { updatedAt: new Date(req.body.updatedAt) } : {}) }, data: { name: v.name, departmentId: v.departmentId } });
                 if (upd.count === 0) throw new HttpError(409, STALE);
@@ -202,10 +227,13 @@ module.exports = {
                     await tx.userRole.createMany({ data: ids.map((roleId) => ({ userId: id, roleId })) });
                     await revokeSessions(tx, id); // new permissions at the next sign-in
                 }
+                const oldExtra = (await tx.userDepartment.findMany({ where: { userId: id }, select: { departmentId: true } })).map((d) => d.departmentId);
+                const extraChanged = extra.value !== null && idsText(oldExtra) !== idsText(extra.value);
+                if (extraChanged) await setExtraDepartments(tx, id, extra.value);
                 await logAudit(tx, {
                     entityType: 'User', entityId: id, action: 'update', actorId: req.user.sub,
-                    before: { name: t.name, departmentId: t.departmentId, roles: t.roleList.join(', ') },
-                    after: { name: v.name, departmentId: v.departmentId, roles: [...v.roles].sort().join(', ') },
+                    before: { name: t.name, departmentId: t.departmentId, roles: t.roleList.join(', '), ...(extraChanged ? { extraDepartmentIds: idsText(oldExtra) } : {}) },
+                    after: { name: v.name, departmentId: v.departmentId, roles: [...v.roles].sort().join(', '), ...(extraChanged ? { extraDepartmentIds: idsText(extra.value) } : {}) },
                 });
             });
             return res.send({ message: 'success' });

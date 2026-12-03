@@ -3,6 +3,7 @@ const { logAudit } = require('../utils/auditLog');
 const { savePhoto, getFullPath } = require('../utils/storageProvider');
 const P = require('../utils/repairPolicy');
 const settings = require('../utils/settings');
+const { actorDeptIds, deptFilter } = require('../utils/userDepartments');
 const { allowedActions, canView, validateStoppedAt, validateReport, validateDone, validateReason } = require('../utils/repairFlow');
 const { nextCode } = require('../utils/repairCode');
 const { computeDowntime } = require('../utils/repairDowntime');
@@ -37,7 +38,7 @@ class HttpError extends Error {
     }
 }
 
-const actorOf = (req) => ({ id: req.user.sub, departmentId: req.user.departmentId ?? null, permissions: req.user.permissions ?? [] });
+const actorOf = (req) => ({ id: req.user.sub, departmentId: req.user.departmentId ?? null, departmentIds: req.user.departmentIds, permissions: req.user.permissions ?? [] }); // B25 departmentIds
 const NAME = { select: { id: true, name: true, employeeCode: true } };
 // B19 avatars: which of these users have a photo. Never add photoPath to NAME — it would ship the
 // path (served by the unauthenticated /uploads) in every repair response.
@@ -147,8 +148,9 @@ function scopeWhere(actor) {
     const perms = actor.permissions;
     if (perms.includes('repair.view.all')) return {};
     const or = [{ reportedById: actor.id }];
-    if (perms.includes('repair.view.dept') && actor.departmentId != null) {
-        or.push({ departmentId: actor.departmentId }, { line: { departmentId: actor.departmentId } });
+    const mine = actorDeptIds(actor); // B25: home + looked-after departments
+    if (perms.includes('repair.view.dept') && mine.length) {
+        or.push({ departmentId: deptFilter(mine) }, { line: { departmentId: deptFilter(mine) } });
     }
     return { OR: or };
 }
@@ -626,9 +628,10 @@ module.exports = {
         try {
             const actor = actorOf(req);
             const all = actor.permissions.includes('repair.view.all');
-            if (!all && !(actor.permissions.includes('repair.view.dept') && actor.departmentId != null)) throw new HttpError(403, FORBIDDEN);
+            const mine = actorDeptIds(actor); // B25: lines of every department the actor looks after
+            if (!all && !(actor.permissions.includes('repair.view.dept') && mine.length)) throw new HttpError(403, FORBIDDEN);
             const lines = await prisma.line.findMany({
-                where: { status: 'use', ...(all ? {} : { departmentId: actor.departmentId }) },
+                where: { status: 'use', ...(all ? {} : { departmentId: deptFilter(mine) }) },
                 select: { id: true, code: true, name: true },
                 orderBy: { code: 'asc' },
             });

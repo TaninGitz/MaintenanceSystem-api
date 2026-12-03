@@ -78,6 +78,7 @@ model User {
   department        Department?       @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   authCredential    AuthCredential?
   roles             UserRole[]
+  extraDepartments  UserDepartment[] // B25 — departments looked after besides departmentId
   refreshTokens     RefreshToken[]
   cards             EmployeeCard[]
   loginLogs         LoginLog[]
@@ -133,15 +134,16 @@ model LoginLog {
 
 // แผนก — scopes what REQUESTER / REQUESTER_LEAD can see (spec §3). Management screen is B3.
 model Department {
-  id        Int             @id @default(autoincrement())
-  code      String          @unique // filtered unique index (WHERE status='use') at real DB — see Role.name note
-  name      String
-  status    String          @default("use") // use, delete
-  createdAt DateTime        @default(now())
-  updatedAt DateTime        @updatedAt
-  users     User[]
-  lines     Line[]
-  repairs   RepairRequest[]
+  id         Int              @id @default(autoincrement())
+  code       String           @unique // filtered unique index (WHERE status='use') at real DB — see Role.name note
+  name       String
+  status     String           @default("use") // use, delete
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+  users      User[]
+  lines      Line[]
+  repairs    RepairRequest[]
+  extraUsers UserDepartment[]
 
   @@map("departments")
 }
@@ -154,6 +156,19 @@ model UserRole {
 
   @@id([userId, roleId])
   @@map("user_roles")
+}
+
+// B25 (user 2026-12-03) — extra departments a user looks after (a line lead over PROD1 + PROD2 + Office).
+// User.departmentId stays the home department (stamped on a repair at report time); every "my department"
+// rule uses home + these (utils/departmentScope.deptIdsOf). Replaced as a whole when the user is saved.
+model UserDepartment {
+  userId       Int
+  departmentId Int
+  user         User       @relation(fields: [userId], references: [id])
+  department   Department @relation(fields: [departmentId], references: [id])
+
+  @@id([userId, departmentId])
+  @@map("user_departments")
 }
 
 model AuthCredential {
@@ -235,11 +250,11 @@ model Machine {
 // รุ่นเครื่อง (B14a, spec §5.1 MachineModel). name plain unique (never reused, like spare part codes);
 // deactivate instead of delete. Component templates per model come in B14b.
 model MachineModel {
-  id        Int       @id @default(autoincrement())
-  name      String    @unique @db.NVarChar(100)
-  status    String    @default("use") @db.NVarChar(10) // use, inactive
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
+  id        Int                 @id @default(autoincrement())
+  name      String              @unique @db.NVarChar(100)
+  status    String              @default("use") @db.NVarChar(10) // use, inactive
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
   machines  Machine[]
   templates ComponentTemplate[]
 
@@ -517,11 +532,11 @@ model Assignment {
 // assignment, so a role change doesn't split a running log. Open (endedAt null) only while the
 // request is IN_PROGRESS. FILTERED unique (userId) WHERE endedAt IS NULL (migration b7_work_logs).
 model WorkLog {
-  id        Int           @id @default(autoincrement())
-  requestId Int
-  userId    Int
-  startedAt DateTime
-  endedAt   DateTime?
+  id         Int           @id @default(autoincrement())
+  requestId  Int
+  userId     Int
+  startedAt  DateTime
+  endedAt    DateTime?
   // B7c: cut by the job at startedAt + WORKLOG_AUTO_CUT_HOURS / last manual edit (full history in AuditLog)
   autoCut    Boolean       @default(false)
   editedAt   DateTime?

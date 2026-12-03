@@ -12,6 +12,7 @@ const { idleTimeoutMs, normalizeLoginMethod } = require('../utils/sessionPolicy'
 const settings = require('../utils/settings');
 const { normalizeCardNo } = require('../utils/cardNo');
 const { recordLogin } = require('../utils/loginLog');
+const { deptIdsOf } = require('../utils/userDepartments');
 
 // Flatten a user's roles → role names + a de-duped permission code list, both embedded
 // in the access token so requirePermission() authorizes without a DB round-trip.
@@ -21,6 +22,8 @@ async function loadUserAuth(userId) {
         include: {
             authCredential: true,
             roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } },
+            // B25 — looked-after departments; a deleted department no longer counts
+            extraDepartments: { where: { department: { status: 'use' } }, select: { departmentId: true } },
         },
     });
     if (!user) return null;
@@ -29,7 +32,8 @@ async function loadUserAuth(userId) {
     const permissions = [
         ...new Set(user.roles.flatMap((ur) => ur.role.permissions.map((rp) => rp.permission.code))),
     ];
-    return { user, roles, permissions };
+    const departmentIds = deptIdsOf(user.departmentId, user.extraDepartments.map((d) => d.departmentId));
+    return { user, roles, permissions, departmentIds };
 }
 
 // Issue a fresh access token AND rotate the refresh token (delete the presented one,
@@ -43,6 +47,7 @@ async function issueSession(res, auth, oldTokenHash, loginMethod) {
         name: auth.user.name,
         employeeCode: auth.user.employeeCode,
         departmentId: auth.user.departmentId,
+        departmentIds: auth.departmentIds,
         roles: auth.roles,
         permissions: auth.permissions,
         mustChangePassword,
@@ -67,6 +72,7 @@ async function issueSession(res, auth, oldTokenHash, loginMethod) {
             name: auth.user.name,
             employeeCode: auth.user.employeeCode,
             departmentId: auth.user.departmentId,
+            departmentIds: auth.departmentIds, // B25 — the report page's default scope
             roles: auth.roles,
             hasPhoto: !!auth.user.photoPath, // B19 — never the path itself
         },

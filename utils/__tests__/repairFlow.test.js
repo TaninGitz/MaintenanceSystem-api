@@ -164,6 +164,39 @@ describe('canView', () => {
     });
 });
 
+// B25 (user 2026-12-03): home department 20 + looks after 10 and 40 (token departmentIds).
+describe('B25: departments looked after besides the home one', () => {
+    const MULTI_LEAD = { ...actor(11, 'REQUESTER_LEAD', 20), departmentIds: [20, 10, 40] };
+    const MULTI_REQ = { ...actor(12, 'REQUESTER', 20), departmentIds: [20, 10] };
+    const other = (status, extra = {}) => req(status, { reportedById: 50, primaryTechId: 5, ...extra });
+
+    it('sees requests reported by / on a line of an extra department', () => {
+        expect(canView(other('OPEN', { departmentId: 10 }), MULTI_LEAD)).toBe(true);
+        expect(canView(other('OPEN', { departmentId: 99, lineDepartmentId: 40 }), MULTI_LEAD)).toBe(true);
+        expect(canView(other('OPEN', { departmentId: 10 }), MULTI_REQ)).toBe(true);
+    });
+
+    it('not a department it looks after → still hidden', () => {
+        expect(canView(other('OPEN', { departmentId: 99, lineDepartmentId: 98 }), MULTI_LEAD)).toBe(false);
+        expect(canView(other('OPEN', { departmentId: 40 }), MULTI_REQ)).toBe(false);
+    });
+
+    it('confirms / reworks for an extra department (reporter or line owner)', () => {
+        expect(acts(other('DONE', { departmentId: 10 }), MULTI_LEAD)).toEqual(['confirm', 'rework']);
+        expect(acts(other('DONE', { departmentId: 99, lineDepartmentId: 40 }), MULTI_LEAD)).toEqual(['confirm', 'rework']);
+        expect(acts(other('DONE', { departmentId: 99, lineDepartmentId: 98 }), MULTI_LEAD)).toEqual([]);
+    });
+
+    it('cancels for an extra reporting department; a requester still only cancels their own', () => {
+        expect(acts(other('OPEN', { departmentId: 10, primaryTechId: null }), MULTI_LEAD)).toEqual(['cancel']);
+        expect(acts(other('OPEN', { departmentId: 10, primaryTechId: null }), MULTI_REQ)).toEqual([]);
+    });
+
+    it('an extra department never gives a requester the confirm right', () => {
+        expect(acts(other('DONE', { departmentId: 10 }), MULTI_REQ)).toEqual([]);
+    });
+});
+
 describe('defaultPriority (decided 2026-11-20)', () => {
     it('Line stop = URGENT, quality = HIGH, abnormal = NORMAL', () => {
         expect(defaultPriority('LINE_STOP')).toBe('URGENT');

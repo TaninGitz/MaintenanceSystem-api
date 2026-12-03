@@ -11,7 +11,7 @@ const { partsUsage, partsWaiting, partsSheets } = require('../utils/partsReport'
 // Routes are guarded by report.view.dept | report.view.all — the scope itself is in reportFilter.
 const REPORT_MAX = 20000; // requests per report — narrow the period beyond this
 
-const actorOf = (req) => ({ id: req.user.sub, departmentId: req.user.departmentId ?? null, permissions: req.user.permissions ?? [] });
+const actorOf = (req) => ({ id: req.user.sub, departmentId: req.user.departmentId ?? null, departmentIds: req.user.departmentIds, permissions: req.user.permissions ?? [] }); // B25 departmentIds
 const SLIM = { select: { id: true, code: true, name: true } };
 // B11-later: the component with its parent chain (tree ≤ 3 levels) for "parent › child" paths
 const COMP_TREE = { select: { id: true, name: true, parentId: true, parent: { select: { id: true, name: true, parentId: true, parent: { select: { id: true, name: true } } } } } };
