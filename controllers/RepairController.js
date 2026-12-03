@@ -13,7 +13,8 @@ const { machineStatus } = require('../utils/lineBoard');
 const { boardColumns, boardSummary, techLoad, BOARD_STATUSES } = require('../utils/repairBoard');
 const { timeSegments: timeSeg, repairTiming, buildTimeline } = require('../utils/repairTimeline');
 const { listFilter, exportRow, EXPORT_COLUMNS, EXPORT_MAX } = require('../utils/repairListFilter');
-const { sendExcel } = require('../utils/excelHelper');
+const { sendExcel, sendExcelWorkbook } = require('../utils/excelHelper');
+const { detailSheets } = require('../utils/repairDetailExport');
 const { eventNotifications } = require('../utils/notifyRules');
 const { notify } = require('../utils/notifier');
 const { bangkokDayRange } = require('../utils/dateRange');
@@ -371,6 +372,39 @@ function fail(res, e) {
     return res.status(500).send({ message: e.message });
 }
 
+// The detail page's data (B9b…) — also the source of the B26 Excel export, so both show the same.
+// Throws 404 when the actor may not see the request.
+async function loadDetail(id, actor) {
+    const r = await prisma.repairRequest.findUnique({ where: { id: parseInt(id) || 0 }, include: DETAIL_INCLUDE });
+    if (!r) throw new HttpError(404, NOT_FOUND);
+    const s = shape(r);
+    if (!canView(s, actor)) throw new HttpError(404, NOT_FOUND);
+    // live while open (to now), final once DONE; LINE_STOP counts as Downtime KPI (spec §15 #4).
+    // Cancelled before any repair → no downtime (it would otherwise grow forever).
+    const downtime =
+        r.status === 'CANCELLED'
+            ? null
+            : { ...(await computeDowntime(prisma, r)), isFinal: !!r.lastDoneAt, countsAsDowntime: r.impact === 'LINE_STOP' };
+    // Team incl. people who left (their man-hour stays, spec §7) + where I'm working now.
+    const now = new Date();
+    const [assignments, logs, mine] = await Promise.all([
+        prisma.assignment.findMany({ where: { requestId: r.id }, include: { user: NAME, assignedBy: NAME } }),
+        prisma.workLog.findMany({ where: { requestId: r.id }, orderBy: { startedAt: 'asc' }, select: WORK_LOG_SELECT }),
+        prisma.workLog.findFirst({ where: { userId: actor.id, endedAt: null }, select: { requestId: true, startedAt: true, request: { select: { code: true } } } }),
+    ]);
+    const team = buildTeam(assignments, logs, now);
+    const manHourMin = manMinutes(logs, now).totalMin;
+    const myActiveWork = mine ? { requestId: mine.requestId, code: mine.request.code, startedAt: mine.startedAt } : null;
+    // B9b: where the time went, KPI row, one history with team events (utils/repairTimeline)
+    const segments = timeSeg(r, r.statusLogs, now);
+    const timing = repairTiming(r, r.statusLogs, now);
+    const timeline = buildTimeline(r, r.statusLogs, assignments);
+    // B7c: every time block (badges autoCut / edited) + whether I may shorten them
+    const workLogs = logs.map(({ editedBy, ...l }) => ({ ...l, editedByName: editedBy?.name ?? null }));
+    const photoIds = await photoIdsOf([r.reportedById, s.primaryTech?.id, ...assignments.map((a) => a.userId)]); // B19 avatars
+    return { ...s, photoIds, downtime, team, manHourMin, myActiveWork, segments, timing, timeline, workLogs, parts: partsView(r.parts, r.statusLogs), canEditLogs: canEditWorkLogs(actor), allowedActions: allowedActions(s, actor) };
+}
+
 module.exports = {
     // ?status=A,B &lineId= &mine=1 (reported by me or I'm in the job) &q= code/machine &page=
     list: async (req, res) => {
@@ -411,35 +445,17 @@ module.exports = {
 
     get: async (req, res) => {
         try {
-            const actor = actorOf(req);
-            const r = await prisma.repairRequest.findUnique({ where: { id: parseInt(req.params.id) || 0 }, include: DETAIL_INCLUDE });
-            if (!r) throw new HttpError(404, NOT_FOUND);
-            const s = shape(r);
-            if (!canView(s, actor)) throw new HttpError(404, NOT_FOUND);
-            // live while open (to now), final once DONE; LINE_STOP counts as Downtime KPI (spec §15 #4).
-            // Cancelled before any repair → no downtime (it would otherwise grow forever).
-            const downtime =
-                r.status === 'CANCELLED'
-                    ? null
-                    : { ...(await computeDowntime(prisma, r)), isFinal: !!r.lastDoneAt, countsAsDowntime: r.impact === 'LINE_STOP' };
-            // Team incl. people who left (their man-hour stays, spec §7) + where I'm working now.
-            const now = new Date();
-            const [assignments, logs, mine] = await Promise.all([
-                prisma.assignment.findMany({ where: { requestId: r.id }, include: { user: NAME, assignedBy: NAME } }),
-                prisma.workLog.findMany({ where: { requestId: r.id }, orderBy: { startedAt: 'asc' }, select: WORK_LOG_SELECT }),
-                prisma.workLog.findFirst({ where: { userId: actor.id, endedAt: null }, select: { requestId: true, startedAt: true, request: { select: { code: true } } } }),
-            ]);
-            const team = buildTeam(assignments, logs, now);
-            const manHourMin = manMinutes(logs, now).totalMin;
-            const myActiveWork = mine ? { requestId: mine.requestId, code: mine.request.code, startedAt: mine.startedAt } : null;
-            // B9b: where the time went, KPI row, one history with team events (utils/repairTimeline)
-            const segments = timeSeg(r, r.statusLogs, now);
-            const timing = repairTiming(r, r.statusLogs, now);
-            const timeline = buildTimeline(r, r.statusLogs, assignments);
-            // B7c: every time block (badges autoCut / edited) + whether I may shorten them
-            const workLogs = logs.map(({ editedBy, ...l }) => ({ ...l, editedByName: editedBy?.name ?? null }));
-            const photoIds = await photoIdsOf([r.reportedById, s.primaryTech?.id, ...assignments.map((a) => a.userId)]); // B19 avatars
-            return res.send({ result: { ...s, photoIds, downtime, team, manHourMin, myActiveWork, segments, timing, timeline, workLogs, parts: partsView(r.parts, r.statusLogs), canEditLogs: canEditWorkLogs(actor), allowedActions: allowedActions(s, actor) } });
+            return res.send({ result: await loadDetail(req.params.id, actorOf(req)) });
+        } catch (e) {
+            return fail(res, e);
+        }
+    },
+
+    // B26 — the same request as an .xlsx (same visibility as the detail page)
+    exportOne: async (req, res) => {
+        try {
+            const d = await loadDetail(req.params.id, actorOf(req));
+            return sendExcelWorkbook(res, d.code, detailSheets(d));
         } catch (e) {
             return fail(res, e);
         }

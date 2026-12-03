@@ -159,6 +159,7 @@ app.delete('/api/calendar/line-exception', authGuard, requirePermission('calenda
 // controller, so routes only need authGuard; create needs repair.create) ---------------------
 app.get('/api/repair/list', authGuard, (req, res) => repairController.list(req, res));
 app.get('/api/repair/export', authGuard, (req, res) => repairController.export(req, res)); // same scope + filters as list
+app.get('/api/repair/:id/export', authGuard, (req, res) => repairController.exportOne(req, res)); // B26 one request .xlsx — same visibility as the detail
 app.get('/api/repair/queue', authGuard, requirePermission('repair.work'), (req, res) => repairController.queue(req, res));
 app.get('/api/repair/board', authGuard, requirePermission('repair.assign'), (req, res) => repairController.board(req, res));
 app.get('/api/repair/line-board', authGuard, (req, res) => repairController.lineBoard(req, res)); // scope checked inside (view.dept / view.all)

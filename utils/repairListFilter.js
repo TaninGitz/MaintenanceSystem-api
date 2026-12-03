@@ -101,4 +101,4 @@ function exportRow(r, manHourMin, partsUsed = '') {
     };
 }
 
-module.exports = { listFilter, exportRow, fmtDateTime, EXPORT_COLUMNS, EXPORT_MAX, STATUS_TH };
+module.exports = { listFilter, exportRow, fmtDateTime, EXPORT_COLUMNS, EXPORT_MAX, STATUS_TH, IMPACT_TH, PRIORITY_TH };
