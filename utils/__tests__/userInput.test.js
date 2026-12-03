@@ -1,4 +1,4 @@
-const { validateUserInput, guardUserChange, tempPassword, sameRoles, TEMP_ALPHABET } = require('../userInput');
+const { validateUserInput, guardUserChange, tempPassword, sameRoles, TEMP_LETTERS } = require('../userInput');
 
 describe('validateUserInput (B12a)', () => {
     const base = { employeeCode: ' E1001 ', name: '  สมชาย ใจดี ', departmentId: '3', roles: ['REQUESTER'] };
@@ -67,18 +67,31 @@ describe('guardUserChange (self / last active ADMIN)', () => {
     });
 });
 
+// B22 (user 2026-12-03): easy to remember and read out — "abc-1234"
 describe('tempPassword', () => {
-    it('8 characters from the unambiguous alphabet (no 0 O 1 l I)', () => {
-        for (let i = 0; i < 200; i++) {
-            const p = tempPassword();
-            expect(p).toMatch(/^[A-Za-z0-9]{8}$/);
-            expect(p).not.toMatch(/[0O1lI]/);
-        }
-        expect(TEMP_ALPHABET).not.toMatch(/[0O1lI]/);
+    it('3 lowercase letters, a dash, 4 digits', () => {
+        for (let i = 0; i < 200; i++) expect(tempPassword()).toMatch(/^[a-z]{3}-[0-9]{4}$/);
     });
 
-    it('uses the injected random source', () => {
-        expect(tempPassword(() => 0)).toBe(TEMP_ALPHABET[0].repeat(8));
+    it('letters leave out the look-alikes i l o', () => {
+        expect(TEMP_LETTERS).toHaveLength(23);
+        expect(TEMP_LETTERS).not.toMatch(/[ilo]/);
+        for (let i = 0; i < 200; i++) expect(tempPassword()).not.toMatch(/[ilo]/);
+    });
+
+    it('long enough for the change-password rule (>= 6)', () => {
+        expect(tempPassword().length).toBeGreaterThanOrEqual(6);
+    });
+
+    it('uses the injected random source — lowest / highest pick', () => {
+        expect(tempPassword(() => 0)).toBe('aaa-0000');
+        expect(tempPassword((n) => n - 1)).toBe('zzz-9999');
+    });
+
+    it('asks for one letter index per letter and one digit per digit', () => {
+        const asked = [];
+        tempPassword((n) => (asked.push(n), 0));
+        expect(asked).toEqual([23, 23, 23, 10, 10, 10, 10]);
     });
 });
 

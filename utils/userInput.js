@@ -48,15 +48,15 @@ function guardUserChange({ actorId, target, next, activeAdmins }) {
     return null;
 }
 
-// Temporary password shown once to the admin (create / reset); the user must change it at login.
-const TEMP_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
-const TEMP_LENGTH = 8;
+// Temporary password shown once to the admin (create / reset / import); the user must change it at login.
+// B22 (user 2026-12-03): "abc-1234" so an employee can remember it and read it out — 23³ × 10⁴ ≈ 120M,
+// fine for a one-time password behind loginLimiter + forced change. Letters skip the look-alikes i l o.
+const TEMP_LETTERS = 'abcdefghjkmnpqrstuvwxyz';
+const pick = (chars, n, randomInt) => Array.from({ length: n }, () => chars[randomInt(chars.length)]).join('');
 function tempPassword(randomInt = crypto.randomInt) {
-    let s = '';
-    for (let i = 0; i < TEMP_LENGTH; i++) s += TEMP_ALPHABET[randomInt(TEMP_ALPHABET.length)];
-    return s;
+    return `${pick(TEMP_LETTERS, 3, randomInt)}-${pick('0123456789', 4, randomInt)}`;
 }
 
 const sameRoles = (a, b) => a.length === b.length && a.every((r) => b.includes(r));
 
-module.exports = { validateUserInput, guardUserChange, tempPassword, sameRoles, TEMP_ALPHABET };
+module.exports = { validateUserInput, guardUserChange, tempPassword, sameRoles, TEMP_LETTERS };
