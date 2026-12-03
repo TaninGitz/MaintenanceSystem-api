@@ -35,7 +35,7 @@ const LINES = [
     { code: 'E5', name: 'Office', dept: 'OFC' },
 ];
 const MOCK_LINES = LINES.map((l) => l.code);
-const NEW_TYPES = ['Heater', 'Conveyor', 'Electrical', 'Compressor'];
+const NEW_TYPES = ['Heater', 'Conveyor', 'Electrical', 'Compressor', 'เกียร์']; // เกียร์: used by the Annealing tree + SP-GRS-EP2 (a fresh DB has no such type)
 
 const T = (name, type, children) => ({ name, type, ...(children ? { children } : {}) });
 const MODELS = {
@@ -69,8 +69,24 @@ const MODELS = {
         T('เซนเซอร์อุณหภูมิห้อง', 'Sensor'),
     ],
     'Water Pump WP-2': [T('ปั๊มน้ำประปา', 'Pump', [T('ซีลกันน้ำ', 'Seal')]), T('มอเตอร์ปั๊ม', 'Motor'), T('สวิตช์แรงดัน', 'Electrical')],
+    // seed-demo makes the Spot Weld model but no tree (a fresh DB had the weld machines empty → no repairs)
+    'Spot Weld SW-5': [
+        T('ชุดหัวเชื่อม', 'System', [T('กระบอกกดหัวเชื่อม', 'Cylinder', [T('ซีลกระบอกกด', 'Seal')]), T('วาล์วลมหัวเชื่อม', 'Valve')]),
+        T('ระบบน้ำหล่อเย็นหัวเชื่อม', 'System', [T('ปั๊มน้ำหล่อเย็นหัวเชื่อม', 'Pump')]),
+        T('ตู้ควบคุมการเชื่อม', 'Electrical'),
+        T('เซนเซอร์ตำแหน่งชิ้นงาน', 'Sensor'),
+    ],
     'Generator GEN-100': [T('เครื่องยนต์ดีเซล', 'Motor'), T('ชุดควบคุม ATS', 'Electrical'), T('เซนเซอร์ระดับน้ำมัน', 'Sensor')],
 };
+// seed-demo machines that get no tree there (only M-PRESS-01 does) — filled only while still empty,
+// so a DB where someone built them by hand keeps its own. from = copy that machine, else the model's template.
+const DEMO_TREES = [
+    { code: 'M-PRESS-02', from: 'M-PRESS-01' },
+    { code: 'M-PRESS-03', from: 'M-PRESS-01' },
+    { code: 'M-WELD-01' },
+    { code: 'M-WELD-02' },
+    { code: 'M-WELD-03' }, // mock machine copied from M-WELD-01 — empty if that one was empty at the time
+];
 // copyFrom = an existing demo machine whose tree is copied (same model)
 const MACHINES = [
     { code: 'M-PRESS-05', name: 'Press 200T #5', line: 'A1', model: 'Press 200T', copyFrom: 'M-PRESS-01' },
@@ -215,6 +231,14 @@ async function ensureMaster(tx, log) {
             await add(tree, null);
             log(`  แม่แบบ ${name} ${flatTree(tree).length} จุด`);
         }
+    }
+    for (const d of DEMO_TREES) {
+        const row = await tx.machine.findUnique({ where: { code: d.code } });
+        if (!row || (await tx.component.count({ where: { machineId: row.id } }))) continue;
+        const n = d.from
+            ? await copyTree(tx, TREE_STORES.component, (await tx.machine.findUnique({ where: { code: d.from } })).id, TREE_STORES.component, row.id)
+            : await copyTree(tx, TREE_STORES.template, row.modelId, TREE_STORES.component, row.id);
+        log(`+ โครงสร้างเครื่อง ${d.code} (${n} จุด)`);
     }
     for (const m of MACHINES) {
         if (await tx.machine.findUnique({ where: { code: m.code } })) continue;
