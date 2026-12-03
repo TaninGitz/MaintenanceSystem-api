@@ -1,5 +1,6 @@
 // DEV ONLY — B18 mock data so people can see the whole system with realistic data (user 2026-11-30):
-// lines Washing / Annealing / Office (+ the demo A1 Press, B2 Welding), machines with component trees,
+// lines Stamping Stator / Washing / Annealing / Office (+ the demo SG Stamping General, WD Welding — B21
+// real lines 2026-12-03), machines with component trees,
 // spare parts, failure codes, users of every role with cards, ~150 repair requests Sep–Nov 2026 and a
 // few jobs open right now. Every repair story is replayed by utils/mockRepairStory (same status / work
 // log rules as the app); downtime comes from utils/repairDowntime (same formula, 07:00 day start).
@@ -30,9 +31,10 @@ const DEPARTMENTS = [
     { code: 'OFC', name: 'สำนักงาน' },
 ];
 const LINES = [
-    { code: 'C3', name: 'Washing', dept: 'PROD2' },
-    { code: 'D4', name: 'Annealing', dept: 'PROD2' },
-    { code: 'E5', name: 'Office', dept: 'OFC' },
+    { code: 'SS', name: 'Stamping Stator', dept: 'PROD1' },
+    { code: 'WS', name: 'Washing', dept: 'PROD2' },
+    { code: 'AN', name: 'Annealing', dept: 'PROD2' },
+    { code: 'OF', name: 'Office', dept: 'OFC' },
 ];
 const MOCK_LINES = LINES.map((l) => l.code);
 const NEW_TYPES = ['Heater', 'Conveyor', 'Electrical', 'Compressor', 'เกียร์']; // เกียร์: used by the Annealing tree + SP-GRS-EP2 (a fresh DB has no such type)
@@ -45,22 +47,12 @@ const MODELS = {
         T('ระบบลำเลียง', 'System', [T('สายพานลำเลียง', 'Conveyor'), T('มอเตอร์ขับสายพาน', 'Motor')]),
         T('ระบบไฟฟ้า / ควบคุม', 'System', [T('ตู้คอนโทรล PLC', 'Electrical'), T('ลูกลอยวัดระดับ', 'Sensor')]),
     ],
-    'Dryer DR-500': [
-        T('ระบบลมร้อน', 'System', [T('ฮีตเตอร์ลมร้อน', 'Heater'), T('มอเตอร์โบลเวอร์', 'Motor'), T('เซนเซอร์อุณหภูมิลมร้อน', 'Sensor')]),
-        T('ระบบลำเลียง', 'System', [T('สายพานตะแกรง', 'Conveyor')]),
-        T('ตู้ไฟฟ้า', 'Electrical'),
-    ],
     'Annealing Furnace AF-800': [
         T('ห้องเผา', 'System', [T('ฮีตเตอร์ห้องเผาโซน 1', 'Heater'), T('ฮีตเตอร์ห้องเผาโซน 2', 'Heater'), T('เทอร์โมคัปเปิลโซน 1', 'Sensor'), T('เทอร์โมคัปเปิลโซน 2', 'Sensor')]),
         T('ระบบลำเลียง', 'System', [T('สายพานตะแกรงเตาอบ', 'Conveyor'), T('มอเตอร์ขับสายพานเตา', 'Motor'), T('เกียร์ทดรอบ', 'เกียร์')]),
         T('ระบบแก๊สไนโตรเจน', 'System', [T('วาล์วไนโตรเจน', 'Valve'), T('เซนเซอร์ออกซิเจน', 'Sensor')]),
         T('ระบบน้ำหล่อเย็น', 'System', [T('ปั๊มน้ำหล่อเย็น', 'Pump', [T('ซีลปั๊มน้ำหล่อเย็น', 'Seal')])]),
         T('ตู้คอนโทรลอุณหภูมิ', 'Electrical'),
-    ],
-    'Cooling Tower CT-50': [
-        T('ปั๊มน้ำ', 'Pump', [T('ซีลปั๊มน้ำ', 'Seal')]),
-        T('มอเตอร์พัดลม', 'Motor'),
-        T('วาล์วเติมน้ำ', 'Valve'),
     ],
     'Air Conditioner 36000 BTU': [
         T('คอมเพรสเซอร์', 'Compressor'),
@@ -78,36 +70,56 @@ const MODELS = {
     ],
     'Generator GEN-100': [T('เครื่องยนต์ดีเซล', 'Motor'), T('ชุดควบคุม ATS', 'Electrical'), T('เซนเซอร์ระดับน้ำมัน', 'Sensor')],
 };
-// seed-demo machines that get no tree there (only M-PRESS-01 does) — filled only while still empty,
+// seed-demo machines that get no tree there (only MC-A1 does) — filled only while still empty,
 // so a DB where someone built them by hand keeps its own. from = copy that machine, else the model's template.
 const DEMO_TREES = [
-    { code: 'M-PRESS-02', from: 'M-PRESS-01' },
-    { code: 'M-PRESS-03', from: 'M-PRESS-01' },
-    { code: 'M-WELD-01' },
-    { code: 'M-WELD-02' },
-    { code: 'M-WELD-03' }, // mock machine copied from M-WELD-01 — empty if that one was empty at the time
+    { code: 'MC-A2', from: 'MC-A1' },
+    { code: 'MC-A3', from: 'MC-A1' },
+    { code: 'MC-S1' },
+    { code: 'MC-S2', from: 'MC-S1' },
 ];
-// copyFrom = an existing demo machine whose tree is copied (same model)
+// copyFrom = an existing machine whose tree is copied (same model) — MC NO from the floor (B21)
 const MACHINES = [
-    { code: 'M-PRESS-05', name: 'Press 200T #5', line: 'A1', model: 'Press 200T', copyFrom: 'M-PRESS-01' },
-    { code: 'M-WELD-03', name: 'Spot Weld #3', line: 'B2', model: 'Spot Weld SW-5', copyFrom: 'M-WELD-01' },
-    { code: 'M-WASH-01', name: 'เครื่องล้าง #1', line: 'C3', model: 'Washer WS-1200' },
-    { code: 'M-WASH-02', name: 'เครื่องล้าง #2', line: 'C3', model: 'Washer WS-1200' },
-    { code: 'M-WASH-03', name: 'เครื่องล้าง #3', line: 'C3', model: 'Washer WS-1200' },
-    { code: 'M-DRY-01', name: 'เครื่องอบแห้ง #1', line: 'C3', model: 'Dryer DR-500' },
-    { code: 'M-ANN-01', name: 'เตาอบอ่อน #1', line: 'D4', model: 'Annealing Furnace AF-800' },
-    { code: 'M-ANN-02', name: 'เตาอบอ่อน #2', line: 'D4', model: 'Annealing Furnace AF-800' },
-    { code: 'M-COOL-01', name: 'Cooling tower เตาอบ', line: 'D4', model: 'Cooling Tower CT-50' },
-    { code: 'AC-OFF-01', name: 'แอร์ห้องประชุมใหญ่', line: 'E5', model: 'Air Conditioner 36000 BTU' },
-    { code: 'AC-OFF-02', name: 'แอร์ห้องผู้จัดการ', line: 'E5', model: 'Air Conditioner 36000 BTU' },
-    { code: 'AC-OFF-03', name: 'แอร์ห้องธุรการ', line: 'E5', model: 'Air Conditioner 36000 BTU' },
-    { code: 'M-WP-01', name: 'ปั๊มน้ำอาคารสำนักงาน', line: 'E5', model: 'Water Pump WP-2' },
-    { code: 'M-GEN-01', name: 'เครื่องปั่นไฟสำรอง', line: 'E5', model: 'Generator GEN-100' },
+    { code: 'MC-A4', name: 'Press A4', line: 'SG', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-A5', name: 'Press A5', line: 'SG', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-D1', name: 'Press D1', line: 'SG', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-D2', name: 'Press D2', line: 'SG', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-D3', name: 'Press D3', line: 'SG', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-D4', name: 'Press D4', line: 'SG', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-D5', name: 'Press D5', line: 'SG', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-B1', name: 'Press B1', line: 'SS', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-B2', name: 'Press B2', line: 'SS', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-B3', name: 'Press B3', line: 'SS', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-B4', name: 'Press B4', line: 'SS', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-B5', name: 'Press B5', line: 'SS', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-C1', name: 'Press C1', line: 'SS', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-C2', name: 'Press C2', line: 'SS', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-C3', name: 'Press C3', line: 'SS', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-C4', name: 'Press C4', line: 'SS', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-C5', name: 'Press C5', line: 'SS', model: 'Press 200T', copyFrom: 'MC-A1' },
+    { code: 'MC-S3', name: 'Spot Weld S3', line: 'WD', model: 'Spot Weld SW-5', copyFrom: 'MC-S1' },
+    { code: 'MC-S4', name: 'Spot Weld S4', line: 'WD', model: 'Spot Weld SW-5', copyFrom: 'MC-S1' },
+    { code: 'MC-S5', name: 'Spot Weld S5', line: 'WD', model: 'Spot Weld SW-5', copyFrom: 'MC-S1' },
+    { code: 'MC-S6', name: 'Spot Weld S6', line: 'WD', model: 'Spot Weld SW-5', copyFrom: 'MC-S1' },
+    { code: 'MC-W1', name: 'เครื่องล้าง W1', line: 'WS', model: 'Washer WS-1200' },
+    { code: 'MC-W2', name: 'เครื่องล้าง W2', line: 'WS', model: 'Washer WS-1200' },
+    { code: 'MC-N1', name: 'เตาอบอ่อน N1', line: 'AN', model: 'Annealing Furnace AF-800' },
+    { code: 'MC-N2', name: 'เตาอบอ่อน N2', line: 'AN', model: 'Annealing Furnace AF-800' },
+    { code: 'MC-N3', name: 'เตาอบอ่อน N3', line: 'AN', model: 'Annealing Furnace AF-800' },
+    { code: 'AC-OFF-01', name: 'แอร์ห้องประชุมใหญ่', line: 'OF', model: 'Air Conditioner 36000 BTU' },
+    { code: 'AC-OFF-02', name: 'แอร์ห้องผู้จัดการ', line: 'OF', model: 'Air Conditioner 36000 BTU' },
+    { code: 'AC-OFF-03', name: 'แอร์ห้องธุรการ', line: 'OF', model: 'Air Conditioner 36000 BTU' },
+    { code: 'M-WP-01', name: 'ปั๊มน้ำอาคารสำนักงาน', line: 'OF', model: 'Water Pump WP-2' },
+    { code: 'M-GEN-01', name: 'เครื่องปั่นไฟสำรอง', line: 'OF', model: 'Generator GEN-100' },
 ];
+// seed-demo machines (not in MACHINES) → their line
+const DEMO_LINE_OF = { 'MC-A1': 'SG', 'MC-A2': 'SG', 'MC-A3': 'SG', 'MC-S1': 'WD', 'MC-S2': 'WD' };
 // Repairs are spread over these machines (weight = how often it breaks)
 const WEIGHTS = {
-    'M-PRESS-01': 6, 'M-PRESS-02': 4, 'M-PRESS-03': 4, 'M-PRESS-05': 3, 'M-WELD-01': 4, 'M-WELD-02': 3, 'M-WELD-03': 2,
-    'M-WASH-01': 6, 'M-WASH-02': 5, 'M-WASH-03': 3, 'M-DRY-01': 3, 'M-ANN-01': 6, 'M-ANN-02': 4, 'M-COOL-01': 2,
+    'MC-A1': 6, 'MC-A2': 3, 'MC-A3': 3, 'MC-A4': 2, 'MC-A5': 2, 'MC-D1': 3, 'MC-D2': 2, 'MC-D3': 2, 'MC-D4': 2, 'MC-D5': 1,
+    'MC-B1': 3, 'MC-B2': 2, 'MC-B3': 2, 'MC-B4': 2, 'MC-B5': 1, 'MC-C1': 3, 'MC-C2': 2, 'MC-C3': 2, 'MC-C4': 1, 'MC-C5': 1,
+    'MC-S1': 3, 'MC-S2': 2, 'MC-S3': 2, 'MC-S4': 2, 'MC-S5': 1, 'MC-S6': 1,
+    'MC-W1': 6, 'MC-W2': 5, 'MC-N1': 6, 'MC-N2': 4, 'MC-N3': 3,
     'AC-OFF-01': 3, 'AC-OFF-02': 2, 'AC-OFF-03': 2, 'M-WP-01': 1, 'M-GEN-01': 1,
 };
 
@@ -158,11 +170,12 @@ const USERS = [
 ];
 // who reports / confirms on each line (the line's department)
 const LINE_PEOPLE = {
-    A1: { reporter: 'req01', confirmer: 'lead01' },
-    B2: { reporter: 'req02', confirmer: 'lead01' },
-    C3: { reporter: 'req03', confirmer: 'lead02' },
-    D4: { reporter: 'req03', confirmer: 'lead02' },
-    E5: { reporter: 'req04', confirmer: 'lead03' },
+    SG: { reporter: 'req01', confirmer: 'lead01' },
+    SS: { reporter: 'req02', confirmer: 'lead01' },
+    WD: { reporter: 'req02', confirmer: 'lead01' },
+    WS: { reporter: 'req03', confirmer: 'lead02' },
+    AN: { reporter: 'req03', confirmer: 'lead02' },
+    OF: { reporter: 'req04', confirmer: 'lead03' },
 };
 const TECHS = ['tech01', 'tech02', 'tech03', 'tech04', 'tech05', 'tech02', 'tech03', 'leader01', 'leader02'];
 
@@ -272,7 +285,7 @@ async function ensureMaster(tx, log) {
 }
 
 // ---------------------------------------------------------------- repair plans (pure, from the RNG)
-// Working days = the 2026 calendar of the demo (Sunday off; B2 also Saturday). Days are 07:00 → 07:00.
+// Working days = the 2026 calendar of the demo (Sunday off; WD also Saturday). Days are 07:00 → 07:00.
 function reportTimes(rng) {
     const out = [];
     for (let d = new Date('2026-09-01T00:00:00Z'); d <= new Date('2026-11-26T00:00:00Z'); d = new Date(d.getTime() + 86400000)) {
@@ -292,24 +305,24 @@ function reportTimes(rng) {
 function planHistory(rng) {
     const plans = [];
     const busyUntil = {};
-    const lineOf = Object.fromEntries([...MACHINES.map((m) => [m.code, m.line]), ['M-PRESS-01', 'A1'], ['M-PRESS-02', 'A1'], ['M-PRESS-03', 'A1'], ['M-WELD-01', 'B2'], ['M-WELD-02', 'B2']]);
+    const lineOf = { ...DEMO_LINE_OF, ...Object.fromEntries(MACHINES.map((m) => [m.code, m.line])) };
     const entries = Object.entries(WEIGHTS);
-    // repeat-failure hot spot (B11-later report): M-PRESS-01 cylinder seal leaks 4× in November
+    // repeat-failure hot spot (B11-later report): MC-A1 cylinder seal leaks 4× in November
     const hot = ['2026-11-03T10:20', '2026-11-10T14:05', '2026-11-17T09:40', '2026-11-24T15:30'].map((s) => bkk(`${s}:00`));
     for (const reportedAt of [...reportTimes(rng), ...hot].sort((a, b) => a - b)) {
         const isHot = hot.some((h) => h.getTime() === reportedAt.getTime());
-        let machine = isHot ? 'M-PRESS-01' : null;
+        let machine = isHot ? 'MC-A1' : null;
         for (let tries = 0; !machine && tries < 10; tries++) {
             const m = weighted(rng, entries);
             const line = lineOf[m];
             const date = opDate(reportedAt);
-            if (line === 'B2' && dayOfWeek(date) === 6) continue; // B2 works Mon–Fri
+            if (line === 'WD' && dayOfWeek(date) === 6) continue; // WD works Mon–Fri
             if ((busyUntil[m] ?? 0) > reportedAt.getTime()) continue; // one job per machine at a time
             machine = m;
         }
         if (!machine || (busyUntil[machine] ?? 0) > reportedAt.getTime()) continue;
         const line = lineOf[machine];
-        const office = line === 'E5';
+        const office = line === 'OF';
         const impact = isHot ? 'LINE_STOP' : office ? weighted(rng, [['ABNORMAL', 4], ['LINE_STOP', 1]]) : weighted(rng, [['LINE_STOP', 35], ['ABNORMAL', 45], ['QUALITY', 20]]);
         let primary = pick(rng, TECHS);
         let helper = pick(rng, TECHS.filter((t) => t !== primary));
@@ -330,14 +343,14 @@ function planOpen(now) {
     const r = (min, actor) => ({ action: 'report', at: ago(min), actor });
     const s = (action, min, actor, note) => ({ action, at: ago(min), actor, ...(note ? { note } : {}) });
     return [
-        job('M-WASH-02', 'C3', 'LINE_STOP', 9, [r(6, 'req03')]),
-        job('AC-OFF-01', 'E5', 'ABNORMAL', 40, [r(25, 'req04')]),
-        job('M-ANN-01', 'D4', 'ABNORMAL', 50, [r(40, 'req03'), s('claim', 30, 'tech03')]),
-        job('M-PRESS-03', 'A1', 'LINE_STOP', 78, [r(75, 'req01'), s('claim', 70, 'tech02'), s('start', 65, 'tech02')]),
-        job('M-ANN-02', 'D4', 'QUALITY', 170, [r(150, 'req03'), s('claim', 140, 'tech04'), s('start', 130, 'tech04'), s('join', 100, 'tech05'), s('startWork', 99, 'tech05')]),
-        job('M-WASH-01', 'C3', 'ABNORMAL', 1600, [r(1580, 'req03'), s('claim', 1560, 'tech01'), s('start', 1550, 'tech01'), s('hold', 1460, 'tech01', 'รอฮีตเตอร์ 3kW — สั่งซื้อแล้ว รอของ 2 วัน')]),
-        job('M-WELD-01', 'B2', 'ABNORMAL', 260, [r(240, 'req02'), s('claim', 225, 'leader02'), s('start', 220, 'leader02'), s('done', 90, 'leader02')]),
-        job('M-DRY-01', 'C3', 'QUALITY', 200, [r(180, 'req03'), s('claim', 170, 'tech03'), s('start', 160, 'tech03'), s('done', 50, 'tech03')]),
+        job('MC-W2', 'WS', 'LINE_STOP', 9, [r(6, 'req03')]),
+        job('AC-OFF-01', 'OF', 'ABNORMAL', 40, [r(25, 'req04')]),
+        job('MC-N1', 'AN', 'ABNORMAL', 50, [r(40, 'req03'), s('claim', 30, 'tech03')]),
+        job('MC-A3', 'SG', 'LINE_STOP', 78, [r(75, 'req01'), s('claim', 70, 'tech02'), s('start', 65, 'tech02')]),
+        job('MC-N2', 'AN', 'QUALITY', 170, [r(150, 'req03'), s('claim', 140, 'tech04'), s('start', 130, 'tech04'), s('join', 100, 'tech05'), s('startWork', 99, 'tech05')]),
+        job('MC-W1', 'WS', 'ABNORMAL', 1600, [r(1580, 'req03'), s('claim', 1560, 'tech01'), s('start', 1550, 'tech01'), s('hold', 1460, 'tech01', 'รอฮีตเตอร์ 3kW — สั่งซื้อแล้ว รอของ 2 วัน')]),
+        job('MC-S1', 'WD', 'ABNORMAL', 260, [r(240, 'req02'), s('claim', 225, 'leader02'), s('start', 220, 'leader02'), s('done', 90, 'leader02')]),
+        job('MC-B1', 'SS', 'QUALITY', 200, [r(180, 'req02'), s('claim', 170, 'tech03'), s('start', 160, 'tech03'), s('done', 50, 'tech03')]),
     ];
 }
 
@@ -422,7 +435,7 @@ async function writeRepairs(tx, plans, log) {
         const options = partsFor(actual.componentTypeId);
         const qty = (part) => (LIQUID.includes(part.unit) ? rint(rng, 2, 10) : rint(rng, 1, 2));
         for (const h of logIds.filter((l) => l.to === 'ON_HOLD')) {
-            const part = p.open && p.machine === 'M-WASH-01' ? parts.find((x) => x.code === 'SP-HTR-3KW') : options.length ? pick(rng, options) : null;
+            const part = p.open && p.machine === 'MC-W1' ? parts.find((x) => x.code === 'SP-HTR-3KW') : options.length ? pick(rng, options) : null;
             if (part) await tx.repairPart.create({ data: { requestId: r.id, kind: 'WAITING', statusLogId: h.id, sparePartId: part.id, qty: 1 } });
         }
         if (finished && options.length && (p.hot || chance(rng, 0.6))) {
@@ -462,7 +475,7 @@ async function main() {
     console.log(`${APPLY ? 'APPLY' : 'DRY RUN'} — mock data (dev DB)`);
     console.log(`  ไลน์ใหม่ ${LINES.map((l) => l.code + ' ' + l.name).join(', ')} · เครื่องใหม่ ${MACHINES.length} · อะไหล่ ${SPARE_PARTS.length} · failure code ${FAILURE_CODES.length} · ผู้ใช้ ${USERS.length} (รหัส ${PASSWORD})`);
     console.log(`  ใบซ่อมย้อนหลัง ${count((p) => !p.open)} ใบ (ก.ย.–พ.ย. 2026) · ปิด ${count((p) => !p.open && p.story.status === 'CLOSED')} (อัตโนมัติ ${count((p) => p.story.autoClosed)}) · ยกเลิก ${count((p) => p.story.status === 'CANCELLED')} · มีตีกลับ ${count((p) => p.story.reworkCount > 0)} · เคยรออะไหล่ ${count((p) => p.story.statusLogs.some((l) => l.to === 'ON_HOLD'))} · มีผู้ช่วย ${count((p) => p.story.assignments.length > 1)}`);
-    console.log(`  จุดที่เสียซ้ำ M-PRESS-01 ชุดซีลกระบอก (พ.ย.): ${count((p) => p.hot)} ครั้ง`);
+    console.log(`  จุดที่เสียซ้ำ MC-A1 ชุดซีลกระบอก (พ.ย.): ${count((p) => p.hot)} ครั้ง`);
     console.log(`  ผลกระทบ: Line stop ${count((p) => p.impact === 'LINE_STOP')} · ผิดปกติ ${count((p) => p.impact === 'ABNORMAL')} · คุณภาพ ${count((p) => p.impact === 'QUALITY')}`);
     console.log(`  งานเปิดอยู่ตอนนี้ ${count((p) => p.open)} ใบ: ${plans.filter((p) => p.open).map((p) => `${p.machine} ${p.story.status}`).join(', ')}`);
     const perMonth = {};

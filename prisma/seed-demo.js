@@ -10,19 +10,19 @@ const DEPARTMENTS = [
     { code: 'MT', name: 'ซ่อมบำรุง' },
 ];
 
-// Production lines (B3) — names as in the mockup ("Line A1 · Press").
+// Production lines (B3) — the factory's real lines (B21, user 2026-12-03). seed-mock adds the rest.
 const LINES = [
-    { code: 'A1', name: 'Press', dept: 'PROD1' },
-    { code: 'B2', name: 'Welding', dept: 'PROD1' },
+    { code: 'SG', name: 'Stamping General', dept: 'PROD1' },
+    { code: 'WD', name: 'Welding', dept: 'PROD1' },
 ];
 
-// Machines (B4a) — codes as in the mockup.
+// Machines (B4a) — codes = MC NO on the floor with an "MC-" prefix (B21).
 const MACHINES = [
-    { code: 'M-PRESS-01', name: 'Press 200T #1', model: 'Press 200T', line: 'A1' },
-    { code: 'M-PRESS-02', name: 'Press 200T #2', model: 'Press 200T', line: 'A1' },
-    { code: 'M-PRESS-03', name: 'Press 200T #3', model: 'Press 200T', line: 'A1' },
-    { code: 'M-WELD-01', name: 'Spot Weld #1', model: 'Spot Weld SW-5', line: 'B2' },
-    { code: 'M-WELD-02', name: 'Spot Weld #2', model: 'Spot Weld SW-5', line: 'B2' },
+    { code: 'MC-A1', name: 'Press A1', model: 'Press 200T', line: 'SG' },
+    { code: 'MC-A2', name: 'Press A2', model: 'Press 200T', line: 'SG' },
+    { code: 'MC-A3', name: 'Press A3', model: 'Press 200T', line: 'SG' },
+    { code: 'MC-S1', name: 'Spot Weld S1', model: 'Spot Weld SW-5', line: 'WD' },
+    { code: 'MC-S2', name: 'Spot Weld S2', model: 'Spot Weld SW-5', line: 'WD' },
 ];
 
 // Component types + one machine's tree (B4b) — from the mockup. Copy it to the other
@@ -114,7 +114,7 @@ async function main() {
             (await prisma.componentType.create({ data: { name } }));
         typeId[name] = row.id;
     }
-    const press1 = await prisma.machine.findUnique({ where: { code: 'M-PRESS-01' } });
+    const press1 = await prisma.machine.findUnique({ where: { code: 'MC-A1' } });
     if ((await prisma.component.count({ where: { machineId: press1.id } })) === 0) {
         const add = async (nodes, parentId) => {
             for (const n of nodes) {
@@ -123,7 +123,7 @@ async function main() {
             }
         };
         await add(PRESS_TREE, null);
-        console.log('  + components on M-PRESS-01');
+        console.log('  + components on MC-A1');
     }
 
     // Failure codes (B4c, spec §5.2) — types = bound to those component types, none = general.
@@ -135,12 +135,12 @@ async function main() {
         console.log(`  + failure code ${f.code}`);
     }
 
-    // Working calendar 2026 (B5): factory = Sunday off, line B2 = Sat+Sun, a few holidays.
+    // Working calendar 2026 (B5): factory = Sunday off, line WD = Sat+Sun, a few holidays.
     if ((await prisma.weeklyOffDay.count({ where: { year: 2026 } })) === 0) {
-        const b2 = await prisma.line.findFirst({ where: { code: 'B2', status: 'use' } });
+        const wd = await prisma.line.findFirst({ where: { code: 'WD', status: 'use' } });
         await prisma.weeklyOffDay.create({ data: { year: 2026, lineId: null, weekdays: '0' } });
-        if (b2) await prisma.weeklyOffDay.create({ data: { year: 2026, lineId: b2.id, weekdays: '0,6' } });
-        console.log('  + weekly off 2026 (factory Sun, B2 Sat+Sun)');
+        if (wd) await prisma.weeklyOffDay.create({ data: { year: 2026, lineId: wd.id, weekdays: '0,6' } });
+        console.log('  + weekly off 2026 (factory Sun, WD Sat+Sun)');
     }
     for (const h of HOLIDAYS) {
         const date = new Date(`${h.date}T00:00:00Z`);
