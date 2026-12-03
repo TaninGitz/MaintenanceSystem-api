@@ -33,6 +33,15 @@ const sparePartController = require('./controllers/SparePartController');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// B23 — only when started through prisma/guide-env.js (guide copy DB): tell guide-capture/scenario.mjs
+// which DB this is, so it never writes undeletable repairs into the dev DB. Unset everywhere else.
+if (process.env.GUIDE_DB) {
+    app.use((req, res, next) => {
+        res.set('X-Guide-DB', process.env.GUIDE_DB);
+        next();
+    });
+}
+
 // credentials:true + a specific origin is REQUIRED for the httpOnly refresh cookie to
 // be sent/accepted cross-origin (frontend on :4200, api on :3000).
 app.use(cors({ origin: process.env.FRONTEND_ORIGIN, credentials: true }));

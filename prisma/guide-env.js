@@ -11,4 +11,5 @@ const url = env.DATABASE_URL ?? '';
 const guide = url.replace(/(database=)Press_MS_dev(?=;|$)/i, '$1Press_MS_guide');
 if (guide === url) throw new Error('guide-env: DATABASE_URL in .env does not point at Press_MS_dev — refusing to guess');
 process.env.DATABASE_URL = guide;
+process.env.GUIDE_DB = 'Press_MS_guide'; // B23: server.js sends it as X-Guide-DB → scenario.mjs guard
 process.env.UPLOAD_ROOT = '../maintenance-system-uploads-guide';
