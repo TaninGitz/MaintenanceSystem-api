@@ -63,34 +63,36 @@ model RolePermission {
 // Exactly ONE role per user (spec §3) — UserRole stays many-to-many for the template's
 // RBAC plumbing; the single-role rule is enforced where users are written (B12).
 model User {
-  id                Int                @id @default(autoincrement())
-  employeeCode      String             @unique // รหัสพนักงาน — the login id. Never reused (users are never deleted).
+  id                Int                    @id @default(autoincrement())
+  employeeCode      String                 @unique // รหัสพนักงาน — the login id. Never reused (users are never deleted).
   name              String
   // Nullable at DB level: a system ADMIN may belong to no department. Required for every other
   // role — enforced when users are created/edited (B12), not here (avoids seed data in migrations).
   departmentId      Int?
-  status            String             @default("use") // use, inactive (spec §4.3: never delete — deactivate)
+  status            String                 @default("use") // use, inactive (spec §4.3: never delete — deactivate)
   // B19 — relative path under UPLOAD_ROOT (users/…/<uuid>.jpg). NEVER send to the client: /uploads
   // is served without auth → clients get `hasPhoto` and read GET /api/user/:id/photo instead.
-  photoPath         String?            @db.NVarChar(500)
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
-  department        Department?        @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  photoPath         String?                @db.NVarChar(500)
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
+  department        Department?            @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   authCredential    AuthCredential?
   roles             UserRole[]
   extraDepartments  UserDepartment[] // B25 — departments looked after besides departmentId
   refreshTokens     RefreshToken[]
   cards             EmployeeCard[]
   loginLogs         LoginLog[]
-  repairsReported   RepairRequest[]    @relation("RepairReportedBy")
-  repairsClosed     RepairRequest[]    @relation("RepairClosedBy")
+  repairsReported   RepairRequest[]        @relation("RepairReportedBy")
+  repairsClosed     RepairRequest[]        @relation("RepairClosedBy")
   repairStatusLogs  RepairStatusLog[]
-  assignments       Assignment[]       @relation("AssignmentUser")
-  assignmentsGiven  Assignment[]       @relation("AssignmentAssignedBy")
+  assignments       Assignment[]           @relation("AssignmentUser")
+  assignmentsGiven  Assignment[]           @relation("AssignmentAssignedBy")
   repairAttachments Attachment[]
-  workLogs          WorkLog[]          @relation("WorkLogUser")
-  workLogsEdited    WorkLog[]          @relation("WorkLogEditedBy")
-  machineStatusLogs MachineStatusLog[] @relation("MachineStatusLogActor") // B32
+  workLogs          WorkLog[]              @relation("WorkLogUser")
+  workLogsEdited    WorkLog[]              @relation("WorkLogEditedBy")
+  machineStatusLogs MachineStatusLog[]     @relation("MachineStatusLogActor") // B32
+  layoutsUpdated    FactoryLayout[]        @relation("FactoryLayoutUpdatedBy") // B34
+  layoutVersions    FactoryLayoutVersion[] @relation("FactoryLayoutVersionSavedBy") // B34
   notifications     Notification[]
 
   @@index([departmentId])
@@ -247,6 +249,37 @@ model Machine {
   @@index([lineId])
   @@index([modelId])
   @@map("machines")
+}
+
+// B34 (user 2026-12-04) ผังโรงงาน: a single row (id = 1) — the whole-factory layout as JSON
+// { items: [...] } (shape + checks = utils/layout). `version` +1 on every save; a save that
+// carries an older version gets 409 (two SUPs editing at once). Edits audited as FactoryLayout.
+model FactoryLayout {
+  id          Int      @id // always 1
+  data        String   @db.NVarChar(Max)
+  version     Int      @default(0)
+  updatedById Int?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  updatedBy   User?    @relation("FactoryLayoutUpdatedBy", fields: [updatedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("factory_layout")
+}
+
+// B34 ประวัติผัง (user 2026-12-04): every saved version of the layout, written in the same tx as
+// factory_layout. Restore = save an old version's items again as a new version (restoredFrom).
+// itemCount null = copied in by the migration (count comes from data then). Kept forever.
+model FactoryLayoutVersion {
+  id           Int      @id @default(autoincrement())
+  version      Int      @unique
+  data         String   @db.NVarChar(Max)
+  itemCount    Int?
+  restoredFrom Int?
+  savedById    Int?
+  savedAt      DateTime @default(now())
+  savedBy      User?    @relation("FactoryLayoutVersionSavedBy", fields: [savedById], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("factory_layout_versions")
 }
 
 // B32 (user 2026-12-04): every deactivate / activate of a machine, with the reason for a

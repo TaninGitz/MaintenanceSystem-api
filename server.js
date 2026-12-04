@@ -17,6 +17,7 @@ const userController = require('./controllers/UserController');
 const cardController = require('./controllers/CardController');
 const lineController = require('./controllers/LineController');
 const machineController = require('./controllers/MachineController');
+const layoutController = require('./controllers/LayoutController'); // B34
 const machineModelController = require('./controllers/MachineModelController');
 const componentTypeController = require('./controllers/ComponentTypeController');
 const failureCodeController = require('./controllers/FailureCodeController');
@@ -107,6 +108,11 @@ app.put('/api/machine/update', authGuard, requirePermission('master.manage'), (r
 app.put('/api/machine/status', authGuard, requirePermission('master.manage'), (req, res) => machineController.setStatus(req, res));
 app.put('/api/machine/status-reason', authGuard, requirePermission('master.manage'), (req, res) => machineController.setStatusReason(req, res));
 app.get('/api/machine/:id/status-logs', authGuard, requirePermission('master.manage'), (req, res) => machineController.statusLogs(req, res));
+app.get('/api/layout', authGuard, (req, res) => layoutController.get(req, res)); // B34 ผังโรงงาน — any signed-in user
+app.put('/api/layout', authGuard, requirePermission('master.manage'), (req, res) => layoutController.save(req, res));
+app.get('/api/layout/versions', authGuard, requirePermission('master.manage'), (req, res) => layoutController.versions(req, res)); // B34 ประวัติผัง
+app.get('/api/layout/versions/:version', authGuard, requirePermission('master.manage'), (req, res) => layoutController.version(req, res));
+app.post('/api/layout/restore', authGuard, requirePermission('master.manage'), (req, res) => layoutController.restore(req, res));
 
 // ---- Master: ประเภท Component + Component tree (B4b) ------------------------------
 app.get('/api/component-type/list', authGuard, (req, res) => componentTypeController.list(req, res));
