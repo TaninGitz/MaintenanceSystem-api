@@ -63,33 +63,34 @@ model RolePermission {
 // Exactly ONE role per user (spec §3) — UserRole stays many-to-many for the template's
 // RBAC plumbing; the single-role rule is enforced where users are written (B12).
 model User {
-  id                Int               @id @default(autoincrement())
-  employeeCode      String            @unique // รหัสพนักงาน — the login id. Never reused (users are never deleted).
+  id                Int                @id @default(autoincrement())
+  employeeCode      String             @unique // รหัสพนักงาน — the login id. Never reused (users are never deleted).
   name              String
   // Nullable at DB level: a system ADMIN may belong to no department. Required for every other
   // role — enforced when users are created/edited (B12), not here (avoids seed data in migrations).
   departmentId      Int?
-  status            String            @default("use") // use, inactive (spec §4.3: never delete — deactivate)
+  status            String             @default("use") // use, inactive (spec §4.3: never delete — deactivate)
   // B19 — relative path under UPLOAD_ROOT (users/…/<uuid>.jpg). NEVER send to the client: /uploads
   // is served without auth → clients get `hasPhoto` and read GET /api/user/:id/photo instead.
-  photoPath         String?           @db.NVarChar(500)
-  createdAt         DateTime          @default(now())
-  updatedAt         DateTime          @updatedAt
-  department        Department?       @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  photoPath         String?            @db.NVarChar(500)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  department        Department?        @relation(fields: [departmentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   authCredential    AuthCredential?
   roles             UserRole[]
   extraDepartments  UserDepartment[] // B25 — departments looked after besides departmentId
   refreshTokens     RefreshToken[]
   cards             EmployeeCard[]
   loginLogs         LoginLog[]
-  repairsReported   RepairRequest[]   @relation("RepairReportedBy")
-  repairsClosed     RepairRequest[]   @relation("RepairClosedBy")
+  repairsReported   RepairRequest[]    @relation("RepairReportedBy")
+  repairsClosed     RepairRequest[]    @relation("RepairClosedBy")
   repairStatusLogs  RepairStatusLog[]
-  assignments       Assignment[]      @relation("AssignmentUser")
-  assignmentsGiven  Assignment[]      @relation("AssignmentAssignedBy")
+  assignments       Assignment[]       @relation("AssignmentUser")
+  assignmentsGiven  Assignment[]       @relation("AssignmentAssignedBy")
   repairAttachments Attachment[]
-  workLogs          WorkLog[]         @relation("WorkLogUser")
-  workLogsEdited    WorkLog[]         @relation("WorkLogEditedBy")
+  workLogs          WorkLog[]          @relation("WorkLogUser")
+  workLogsEdited    WorkLog[]          @relation("WorkLogEditedBy")
+  machineStatusLogs MachineStatusLog[] @relation("MachineStatusLogActor") // B32
   notifications     Notification[]
 
   @@index([departmentId])
@@ -229,22 +230,42 @@ model Line {
 // Never deleted — repair history points at it — only deactivated, so `code` is a plain
 // unique (never reused), printed into the QR URL /r/<code>.
 model Machine {
-  id         Int             @id @default(autoincrement())
-  code       String          @unique @db.NVarChar(20) // sizes = utils/masterInput
-  name       String          @db.NVarChar(100)
+  id         Int                @id @default(autoincrement())
+  code       String             @unique @db.NVarChar(20) // sizes = utils/masterInput
+  name       String             @db.NVarChar(100)
   modelId    Int? // B14a รุ่นเครื่อง (was free text `model`, migrated)
   lineId     Int
-  status     String          @default("use") @db.NVarChar(10) // use, inactive
-  createdAt  DateTime        @default(now())
-  updatedAt  DateTime        @updatedAt
-  line       Line            @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  model      MachineModel?   @relation(fields: [modelId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  status     String             @default("use") @db.NVarChar(10) // use, inactive
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+  line       Line               @relation(fields: [lineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  model      MachineModel?      @relation(fields: [modelId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   components Component[]
   repairs    RepairRequest[]
+  statusLogs MachineStatusLog[] // B32
 
   @@index([lineId])
   @@index([modelId])
   @@map("machines")
+}
+
+// B32 (user 2026-12-04): every deactivate / activate of a machine, with the reason for a
+// deactivate (categories = utils/machineStatus.DEACTIVATE_REASONS). Why a machine is off now =
+// its latest row, if that is a DEACTIVATE. Editing that reason later updates the row (audited).
+model MachineStatusLog {
+  id         Int      @id @default(autoincrement())
+  machineId  Int
+  action     String   @db.NVarChar(12) // DEACTIVATE | ACTIVATE
+  reasonCode String?  @db.NVarChar(20) // DEACTIVATE only
+  reasonText String?  @db.NVarChar(200)
+  actorId    Int?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  machine    Machine  @relation(fields: [machineId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  actor      User?    @relation("MachineStatusLogActor", fields: [actorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([machineId])
+  @@map("machine_status_logs")
 }
 
 // รุ่นเครื่อง (B14a, spec §5.1 MachineModel). name plain unique (never reused, like spare part codes);

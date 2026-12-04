@@ -2,6 +2,7 @@ const prisma = require('../utils/prismaClient');
 const { logAudit } = require('../utils/auditLog');
 const { validateMachineInput } = require('../utils/masterInput');
 const { TREE_STORES, copyTree } = require('../utils/componentCopy');
+const { validateDeactivateReason, currentDeactivation } = require('../utils/machineStatus');
 
 // เครื่องจักร master (B4a, spec §5.1). Write = master.manage (SUP + ADMIN); read = any
 // signed-in user (request form, QR landing, filters). No delete: repair history references
@@ -14,6 +15,11 @@ const LINE_INCLUDE = {
     model: { select: { id: true, name: true, status: true, _count: { select: { templates: { where: { status: 'use' } } } } } },
 };
 const BAD_MODEL = 'ไม่พบรุ่นเครื่อง หรือถูกปิดใช้งาน';
+// B32: newest status-log row first (createdAt, then id) — currentDeactivation picks from it.
+const LOG_ORDER = [{ createdAt: 'desc' }, { id: 'desc' }];
+const LOG_SELECT = { id: true, action: true, reasonCode: true, reasonText: true, createdAt: true, updatedAt: true, actor: { select: { id: true, name: true } } };
+const NOT_INACTIVE = 'เครื่องนี้ไม่ได้ปิดใช้งานอยู่';
+class Stale extends Error {}
 
 // B14a: a model must be active — except keeping the one the machine already has.
 async function modelAllowed(modelId, keepId = null) {
@@ -31,21 +37,34 @@ async function activeLineId(raw) {
 
 module.exports = {
     // ?lineId= one line · ?q= code/name contains · ?includeInactive=1 also deactivated ones
+    // (+ B32 `inactive` = why each deactivated one is off: { reasonCode, reasonText, createdAt, actor }
+    // or null when it was deactivated before B32 and nobody has filled a reason in yet).
     list: async (req, res) => {
         try {
             const lineId = parseInt(req.query.lineId);
             const q = String(req.query.q ?? '').trim();
+            const withInactive = req.query.includeInactive === '1';
             const rows = await prisma.machine.findMany({
                 where: {
-                    ...(req.query.includeInactive === '1' ? {} : { status: 'use' }),
+                    ...(withInactive ? {} : { status: 'use' }),
                     ...(lineId ? { lineId } : {}),
                     ...(q ? { OR: [{ code: { contains: q } }, { name: { contains: q } }] } : {}),
                 },
                 orderBy: { code: 'asc' },
-                include: { ...LINE_INCLUDE, _count: { select: { components: { where: { status: 'use' } } } } },
+                include: {
+                    ...LINE_INCLUDE,
+                    _count: { select: { components: { where: { status: 'use' } } } },
+                    ...(withInactive ? { statusLogs: { orderBy: LOG_ORDER, take: 1, select: LOG_SELECT } } : {}),
+                },
             });
             // componentCount = active components (mockup: "Press 200T · 14 components").
-            return res.send({ results: rows.map(({ _count, ...m }) => ({ ...m, componentCount: _count.components })) });
+            return res.send({
+                results: rows.map(({ _count, statusLogs, ...m }) => ({
+                    ...m,
+                    componentCount: _count.components,
+                    ...(withInactive ? { inactive: m.status === 'inactive' ? currentDeactivation(statusLogs) : null } : {}),
+                })),
+            });
         } catch (e) {
             return res.status(500).send({ message: e.message });
         }
@@ -113,19 +132,83 @@ module.exports = {
         }
     },
 
-    // body { id, active: boolean } — deactivate instead of delete (spec §5.1).
+    // body { id, active: boolean, reasonCode?, reasonText? } — deactivate instead of delete (spec §5.1).
+    // B32: deactivating needs a reason; every flip is a machine_status_logs row (same tx).
     setStatus: async (req, res) => {
         try {
             const id = parseInt(req.body.id);
             const to = req.body.active === true ? 'use' : req.body.active === false ? 'inactive' : null;
             if (!id || !to) return res.status(400).send({ message: 'ข้อมูลไม่ครบ' });
             const from = to === 'use' ? 'inactive' : 'use';
+            let reason = { reasonCode: null, reasonText: null };
+            if (to === 'inactive') {
+                const v = validateDeactivateReason(req.body);
+                if (!v.ok) return res.status(400).send({ message: v.message });
+                reason = v.value;
+            }
+            const actorId = req.user?.sub ?? null;
 
-            // Conditional flip: a double click / two admins don't log the same change twice.
-            const result = await prisma.machine.updateMany({ where: { id, status: from }, data: { status: to } });
-            if (result.count === 0) return res.status(409).send({ message: STALE });
-            await logAudit(prisma, { entityType: 'Machine', entityId: id, action: 'update', actorId: req.user?.sub, changes: { status: { from, to } } });
+            await prisma.$transaction(async (tx) => {
+                // Conditional flip: a double click / two admins don't log the same change twice.
+                const result = await tx.machine.updateMany({ where: { id, status: from }, data: { status: to } });
+                if (result.count === 0) throw new Stale();
+                await tx.machineStatusLog.create({ data: { machineId: id, action: to === 'use' ? 'ACTIVATE' : 'DEACTIVATE', ...reason, actorId } });
+                const changes = { status: { from, to } };
+                if (to === 'inactive') {
+                    changes.reasonCode = { from: null, to: reason.reasonCode };
+                    if (reason.reasonText) changes.reasonText = { from: null, to: reason.reasonText };
+                }
+                await logAudit(tx, { entityType: 'Machine', entityId: id, action: 'update', actorId, changes });
+            });
             return res.send({ message: 'success' });
+        } catch (e) {
+            if (e instanceof Stale) return res.status(409).send({ message: STALE });
+            return res.status(500).send({ message: e.message });
+        }
+    },
+
+    // B32 body { id, reasonCode, reasonText? } — fix / fill in why an inactive machine is off.
+    // Edits its current DEACTIVATE row; a machine deactivated before B32 has none → one is created
+    // (its date = now, the real one is unknown).
+    setStatusReason: async (req, res) => {
+        try {
+            const id = parseInt(req.body.id);
+            if (!id) return res.status(400).send({ message: 'ข้อมูลไม่ครบ' });
+            const v = validateDeactivateReason(req.body);
+            if (!v.ok) return res.status(400).send({ message: v.message });
+            const actorId = req.user?.sub ?? null;
+
+            const machine = await prisma.machine.findUnique({
+                where: { id },
+                select: { status: true, statusLogs: { orderBy: LOG_ORDER, take: 1, select: LOG_SELECT } },
+            });
+            if (!machine) return res.status(404).send({ message: 'ไม่พบเครื่องจักร' });
+            if (machine.status !== 'inactive') return res.status(409).send({ message: NOT_INACTIVE });
+            const current = currentDeactivation(machine.statusLogs);
+
+            await prisma.$transaction(async (tx) => {
+                if (current) await tx.machineStatusLog.update({ where: { id: current.id }, data: v.value });
+                else await tx.machineStatusLog.create({ data: { machineId: id, action: 'DEACTIVATE', ...v.value, actorId } });
+                const changes = {};
+                for (const k of ['reasonCode', 'reasonText']) {
+                    const before = current?.[k] ?? null;
+                    if (before !== v.value[k]) changes[k] = { from: before, to: v.value[k] };
+                }
+                await logAudit(tx, { entityType: 'Machine', entityId: id, action: 'update', actorId, changes });
+            });
+            return res.send({ message: 'success' });
+        } catch (e) {
+            return res.status(500).send({ message: e.message });
+        }
+    },
+
+    // B32: deactivate / activate history of one machine, newest first.
+    statusLogs: async (req, res) => {
+        try {
+            const id = parseInt(req.params.id);
+            if (!id) return res.status(400).send({ message: 'ข้อมูลไม่ครบ' });
+            const results = await prisma.machineStatusLog.findMany({ where: { machineId: id }, orderBy: LOG_ORDER, select: LOG_SELECT });
+            return res.send({ results });
         } catch (e) {
             return res.status(500).send({ message: e.message });
         }

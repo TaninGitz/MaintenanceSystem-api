@@ -105,6 +105,8 @@ app.get('/api/machine/by-code/:code', authGuard, (req, res) => machineController
 app.post('/api/machine/create', authGuard, requirePermission('master.manage'), (req, res) => machineController.create(req, res));
 app.put('/api/machine/update', authGuard, requirePermission('master.manage'), (req, res) => machineController.update(req, res));
 app.put('/api/machine/status', authGuard, requirePermission('master.manage'), (req, res) => machineController.setStatus(req, res));
+app.put('/api/machine/status-reason', authGuard, requirePermission('master.manage'), (req, res) => machineController.setStatusReason(req, res));
+app.get('/api/machine/:id/status-logs', authGuard, requirePermission('master.manage'), (req, res) => machineController.statusLogs(req, res));
 
 // ---- Master: ประเภท Component + Component tree (B4b) ------------------------------
 app.get('/api/component-type/list', authGuard, (req, res) => componentTypeController.list(req, res));
