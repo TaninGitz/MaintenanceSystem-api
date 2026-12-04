@@ -40,3 +40,19 @@ describe('pickPhotoFile (B19 — one profile photo per upload)', () => {
         expect(pickPhotoFile(file({ size: MAX_PHOTO_BYTES + 1 })).error).toMatch(/15 MB/);
     });
 });
+
+describe('thumbSizeOf (GET /api/user/:id/photo?size=thumb — avatar thumbnail)', () => {
+    const { thumbSizeOf, THUMB_PX } = require('../photoFile');
+
+    test('size=thumb → the square thumbnail size', () => {
+        expect(thumbSizeOf('thumb')).toBe(THUMB_PX);
+        expect(THUMB_PX).toBe(192); // largest avatar 80 px × 2.4 (retina)
+    });
+
+    test('no size / anything else → null (the stored photo as is)', () => {
+        expect(thumbSizeOf(undefined)).toBeNull();
+        expect(thumbSizeOf('')).toBeNull();
+        expect(thumbSizeOf('9999')).toBeNull();
+        expect(thumbSizeOf(['thumb', 'thumb'])).toBeNull(); // repeated query param
+    });
+});

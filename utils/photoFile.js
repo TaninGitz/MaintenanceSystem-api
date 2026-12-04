@@ -12,4 +12,9 @@ function pickPhotoFile(raw) {
     return { file };
 }
 
-module.exports = { pickPhotoFile, MAX_PHOTO_BYTES };
+// Avatar thumbnail (user 2026-12-04: the 512 px photo looked jagged shrunk to a 38 px circle by the
+// browser). ?size=thumb → a THUMB_PX square made by sharp; anything else → the stored photo.
+const THUMB_PX = 192; // largest avatar 80 px × 2.4 (retina)
+const thumbSizeOf = (raw) => (raw === 'thumb' ? THUMB_PX : null);
+
+module.exports = { pickPhotoFile, MAX_PHOTO_BYTES, thumbSizeOf, THUMB_PX };

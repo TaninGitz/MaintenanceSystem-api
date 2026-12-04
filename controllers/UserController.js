@@ -4,8 +4,8 @@ const { logAudit } = require('../utils/auditLog');
 const { validateUserInput, guardUserChange, tempPassword, sameRoles } = require('../utils/userInput');
 const { IMPORT_MAX, TEMPLATE_COLUMNS, parseImportRows, importSummary } = require('../utils/userImport');
 const { sendExcel, workbookBase64, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
-const { savePhoto, getFullPath } = require('../utils/storageProvider');
-const { pickPhotoFile } = require('../utils/photoFile');
+const { savePhoto, getFullPath, thumbnail } = require('../utils/storageProvider');
+const { pickPhotoFile, thumbSizeOf } = require('../utils/photoFile');
 const { parseExtraDepartmentIds } = require('../utils/userDepartments');
 
 const PHOTO_BOX = 512; // B19 profile photo: fit inside 512×512 (shown ≤ 96 px; 512 covers 2×–4× screens)
@@ -340,7 +340,10 @@ module.exports = {
         try {
             const u = await prisma.user.findUnique({ where: { id: posInt(req.params.id) ?? 0 }, select: { photoPath: true } });
             if (!u?.photoPath) throw new HttpError(404, 'ไม่มีรูป');
-            return res.sendFile(getFullPath(u.photoPath), { headers: { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-cache' } });
+            const headers = { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-cache' };
+            const size = thumbSizeOf(req.query.size); // avatars ask for ?size=thumb
+            if (size) return res.set(headers).send(await thumbnail(u.photoPath, size));
+            return res.sendFile(getFullPath(u.photoPath), { headers });
         } catch (e) {
             return fail(res, e);
         }

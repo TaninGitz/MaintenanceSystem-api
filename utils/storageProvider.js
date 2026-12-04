@@ -30,4 +30,9 @@ function getFullPath(relativePath) {
     return path.join(UPLOAD_ROOT, relativePath);
 }
 
-module.exports = { savePhoto, getFullPath, UPLOAD_ROOT };
+/** A size×size JPEG of a stored photo, cropped from the top (ID photos: the face is in the upper part). */
+function thumbnail(relativePath, size) {
+    return sharp(getFullPath(relativePath)).resize(size, size, { fit: 'cover', position: 'top' }).jpeg({ quality: 85 }).toBuffer();
+}
+
+module.exports = { savePhoto, getFullPath, thumbnail, UPLOAD_ROOT };
