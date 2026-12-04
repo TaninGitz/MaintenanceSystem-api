@@ -109,3 +109,10 @@ describe('exportRow (one Excel row per request)', () => {
         expect(EXPORT_MAX).toBe(5000);
     });
 });
+
+describe('B30 Job modify', () => {
+    it('filter + Thai label in the export', () => {
+        expect(listFilter({ impact: 'MODIFY' }, actor).value).toEqual([{ impact: 'MODIFY' }]);
+        expect(exportRow({ code: 'MR-2612-0001', status: 'OPEN', impact: 'MODIFY', priority: 'NORMAL', reworkCount: 0 }, 0, '').impact).toBe('Job modify (ติดตั้ง/ดัดแปลง)');
+    });
+});

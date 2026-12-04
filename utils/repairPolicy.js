@@ -4,7 +4,7 @@
 module.exports = {
     STATUSES: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'ON_HOLD', 'DONE', 'REWORK', 'CLOSED', 'CANCELLED'],
     ACTIVE_STATUSES: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'ON_HOLD', 'DONE', 'REWORK'], // not CLOSED / CANCELLED
-    IMPACTS: ['LINE_STOP', 'ABNORMAL', 'QUALITY'], // เครื่องหยุด / เดินได้แต่ผิดปกติ / กระทบคุณภาพ
+    IMPACTS: ['LINE_STOP', 'ABNORMAL', 'QUALITY', 'MODIFY'], // เครื่องหยุด / เดินได้แต่ผิดปกติ / กระทบคุณภาพ / Job modify (B30 — ติดตั้งอุปกรณ์เสริม ไม่คิด Breakdown)
     PRIORITIES: ['NORMAL', 'HIGH', 'URGENT'], // ปกติ / สูง / ด่วน (spec §15 #5)
     CLOCK_SKEW_MS: 2 * 60 * 1000, // a device clock this far ahead is treated as "now"
     MAX_PHOTOS_PER_STAGE: 5,

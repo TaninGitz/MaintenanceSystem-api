@@ -85,7 +85,7 @@ function canView(request, actor) {
     );
 }
 
-const PRIORITY_BY_IMPACT = { LINE_STOP: 'URGENT', QUALITY: 'HIGH', ABNORMAL: 'NORMAL' };
+const PRIORITY_BY_IMPACT = { LINE_STOP: 'URGENT', QUALITY: 'HIGH', ABNORMAL: 'NORMAL', MODIFY: 'NORMAL' };
 const defaultPriority = (impact) => PRIORITY_BY_IMPACT[impact];
 
 // Bangkok (+07:00) year-month of an instant → 'YYMM'.
@@ -144,6 +144,7 @@ function validateReport(body) {
     const machineId = posInt(body?.machineId);
     if (!machineId) return { ok: false, message: 'กรุณาเลือกเครื่องจักร' };
     if (!P.IMPACTS.includes(body.impact)) return { ok: false, message: 'กรุณาเลือกผลกระทบ' };
+    if (body.impact === 'MODIFY') return validateModifyReport(body, machineId);
     const symptom = codeOrOther(body, 'symptomCodeId', 'symptomOther', 'อาการ');
     if (!symptom.ok) return symptom;
     const detail = longText(body.detail, 'รายละเอียด');
@@ -162,7 +163,29 @@ function validateReport(body) {
     };
 }
 
-function validateDone(body) {
+// B30 Job modify: no symptom and no stop time (the server stamps stoppedAt = reportedAt), the job
+// detail is required instead.
+function validateModifyReport(body, machineId) {
+    const detail = longText(body.detail, 'รายละเอียด');
+    if (!detail.ok) return detail;
+    if (!detail.value) return { ok: false, message: 'กรุณาระบุรายละเอียดงานที่ต้องการให้ทำ' };
+    return {
+        ok: true,
+        value: { machineId, impact: 'MODIFY', priority: defaultPriority('MODIFY'), stoppedAt: null, symptomCodeId: null, symptomOther: null, reportedComponentId: posInt(body.reportedComponentId), detail: detail.value },
+    };
+}
+
+// B30 Job modify: only "what was done" (kept in actionOther); the component is optional.
+function validateModifyDone(body) {
+    const done = text(body?.actionOther);
+    if (!done) return { ok: false, message: 'กรุณาระบุสิ่งที่ทำ' };
+    if (done.length > P.TEXT_OTHER_MAX) return { ok: false, message: `สิ่งที่ทำต้องไม่เกิน ${P.TEXT_OTHER_MAX} ตัวอักษร` };
+    return { ok: true, value: { actualComponentId: posInt(body.actualComponentId), causeCodeId: null, causeOther: null, actionCodeId: null, actionOther: done, prevention: null } };
+}
+
+// impact = the request's impact (MODIFY has its own rule).
+function validateDone(body, impact) {
+    if (impact === 'MODIFY') return validateModifyDone(body);
     const actualComponentId = posInt(body?.actualComponentId);
     if (!actualComponentId) return { ok: false, message: 'กรุณาเลือกจุดเสียจริง' };
     const cause = codeOrOther(body, 'causeCodeId', 'causeOther', 'สาเหตุ');

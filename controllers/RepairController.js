@@ -218,7 +218,7 @@ async function findTech(tx, body) {
 }
 
 async function validateDoneInput(client, r, body) {
-    const input = validateDone(body);
+    const input = validateDone(body, r.impact);
     if (!input.ok) throw new HttpError(400, input.message);
     const v = input.value;
     if (!(await activeComponentOf(client, v.actualComponentId, r.machineId))) throw new HttpError(400, 'จุดเสียจริงต้องเป็น Component ของเครื่องนี้ที่ใช้งานอยู่');
@@ -502,7 +502,8 @@ module.exports = {
                     });
                     prevDoneAt = prev?.lastDoneAt ?? null;
                 }
-                const st = validateStoppedAt(v.stoppedAt, { now, prevDoneAt, maxBackHours: S.STOPPED_AT_MAX_BACK_HOURS });
+                // B30 Job modify has no stop time — stamp it at the report time (never Downtime anyway)
+                const st = v.impact === 'MODIFY' ? { ok: true, value: now } : validateStoppedAt(v.stoppedAt, { now, prevDoneAt, maxBackHours: S.STOPPED_AT_MAX_BACK_HOURS });
                 if (!st.ok) throw new HttpError(400, st.message);
 
                 const code = await nextCode(tx, now);
@@ -530,7 +531,7 @@ module.exports = {
                     tx.machine.findUnique({ where: { id: machine.id }, select: { code: true } }),
                     v.symptomCodeId ? tx.failureCode.findUnique({ where: { id: v.symptomCodeId }, select: { name: true } }) : null,
                 ]);
-                const info = { ...r, machine: m, symptom: sym?.name ?? v.symptomOther };
+                const info = { ...r, machine: m, symptom: sym?.name ?? v.symptomOther ?? v.detail };
                 await notify(tx, eventNotifications({ type: 'created', request: info }), { requestId: r.id, actorId: actor.id });
                 return r;
             });
@@ -556,7 +557,7 @@ module.exports = {
                 // B10 (spec §9.2): who hears about it — rules in utils/notifyRules, same tx
                 const specs = eventNotifications({
                     type: name,
-                    request: { ...r, symptom: r.symptomCode?.name ?? r.symptomOther },
+                    request: { ...r, symptom: r.symptomCode?.name ?? r.symptomOther ?? r.detail },
                     actorName: req.user.name ?? '',
                     teamIds: r.memberIds,
                     reason: String(req.body.reason ?? '').trim(),

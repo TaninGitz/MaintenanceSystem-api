@@ -26,7 +26,13 @@ describe('machineStatus (B8 line screen tiles)', () => {
         expect(machineStatus([r(1, 'LINE_STOP', 'DONE'), r(5, 'QUALITY', 'ON_HOLD', '10:00'), r(4, 'ABNORMAL', 'OPEN', '09:00')])).toEqual({ status: 'ABNORMAL', requestId: 4, since: at('09:00'), onHold: false });
     });
 
-    it('statuses are the 4 tile kinds', () => {
-        expect(MACHINE_STATUS).toEqual(['STOPPED', 'ABNORMAL', 'WAIT_CONFIRM', 'RUNNING']);
+    it('statuses are the 5 tile kinds', () => {
+        expect(MACHINE_STATUS).toEqual(['STOPPED', 'ABNORMAL', 'MODIFY', 'WAIT_CONFIRM', 'RUNNING']);
+    });
+
+    it('B30: an unfinished Job modify → MODIFY (not abnormal); below abnormal, above รอยืนยัน', () => {
+        expect(machineStatus([r(1, 'LINE_STOP', 'DONE'), r(2, 'MODIFY', 'ASSIGNED', '09:00')])).toEqual({ status: 'MODIFY', requestId: 2, since: at('09:00'), onHold: false });
+        expect(machineStatus([r(2, 'MODIFY', 'OPEN', '07:00'), r(3, 'ABNORMAL', 'OPEN', '09:00')]).status).toBe('ABNORMAL');
+        expect(machineStatus([r(2, 'MODIFY', 'OPEN'), r(3, 'LINE_STOP', 'OPEN', '09:00')]).status).toBe('STOPPED');
     });
 });

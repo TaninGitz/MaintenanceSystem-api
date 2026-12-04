@@ -30,7 +30,7 @@ function listFilter(query, actor) {
 
 // ---- Excel ----
 const STATUS_TH = { OPEN: 'รอรับเรื่อง', ASSIGNED: 'รับเรื่องแล้ว', IN_PROGRESS: 'กำลังซ่อม', ON_HOLD: 'รออะไหล่', DONE: 'รอยืนยัน', REWORK: 'ตีกลับ', CLOSED: 'ปิดงาน', CANCELLED: 'ยกเลิก' };
-const IMPACT_TH = { LINE_STOP: 'เครื่องหยุด (Line stop)', ABNORMAL: 'เดินได้แต่ผิดปกติ', QUALITY: 'กระทบคุณภาพ' };
+const IMPACT_TH = { LINE_STOP: 'เครื่องหยุด (Line stop)', ABNORMAL: 'เดินได้แต่ผิดปกติ', QUALITY: 'กระทบคุณภาพ', MODIFY: 'Job modify (ติดตั้ง/ดัดแปลง)' };
 const PRIORITY_TH = { URGENT: 'ด่วน', HIGH: 'สูง', NORMAL: 'ปกติ' };
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 

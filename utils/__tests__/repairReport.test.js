@@ -317,3 +317,13 @@ describe('exportSheets', () => {
         expect(s[7].rows[0]).toEqual({ employeeCode: 'T1', name: 'ช่าง A', jobs: 2, minutes: 90, hours: 1.5 });
     });
 });
+
+describe('B30 Job modify is never Downtime', () => {
+    it('kpi: counted in total / response, not in Line stop / Downtime / MTTR', () => {
+        const k = kpi([row({ id: 9, impact: 'MODIFY', downtimeNetMin: 300, firstAssignedAt: T('08:30') })], T('12:00'), 10);
+        expect(k).toMatchObject({ total: 1, lineStop: 0, downtimeMin: 0, mttrMin: null, responded: 1, responseAvgMin: 30 });
+    });
+    it('downtime by machine leaves it out', () => {
+        expect(downtimeBy([row({ impact: 'MODIFY', downtimeNetMin: 300 })], 'machine')).toEqual([]);
+    });
+});

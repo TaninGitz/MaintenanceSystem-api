@@ -310,3 +310,40 @@ describe('validateReason (cancel / hold / rework)', () => {
         expect(validateReason('ก'.repeat(1001), 'เหตุผล').ok).toBe(false);
     });
 });
+
+describe('B30 Job modify (MODIFY — install accessories, not a Breakdown)', () => {
+    const { IMPACTS } = require('../repairPolicy');
+
+    it('is a valid impact with NORMAL default priority', () => {
+        expect(IMPACTS).toContain('MODIFY');
+        expect(defaultPriority('MODIFY')).toBe('NORMAL');
+    });
+
+    it('report: no symptom / stop time needed, detail required; stoppedAt left to the server', () => {
+        const body = { machineId: 3, impact: 'MODIFY', detail: '  ติดตั้งพัดลมเป่าชิ้นงาน ', reportedComponentId: '7', stoppedAt: '2026-11-20T10:00:00Z', symptomCodeId: 4, symptomOther: 'x' };
+        expect(validateReport(body)).toEqual({
+            ok: true,
+            value: { machineId: 3, impact: 'MODIFY', priority: 'NORMAL', stoppedAt: null, symptomCodeId: null, symptomOther: null, reportedComponentId: 7, detail: 'ติดตั้งพัดลมเป่าชิ้นงาน' },
+        });
+    });
+
+    it('report: detail is required and max 1000', () => {
+        expect(validateReport({ machineId: 3, impact: 'MODIFY', detail: '   ' })).toEqual({ ok: false, message: 'กรุณาระบุรายละเอียดงานที่ต้องการให้ทำ' });
+        expect(validateReport({ machineId: 3, impact: 'MODIFY' }).ok).toBe(false);
+        expect(validateReport({ machineId: 3, impact: 'MODIFY', detail: 'ก'.repeat(1001) }).ok).toBe(false);
+    });
+
+    it('done: only "work done" required (kept in actionOther); codes / prevention dropped, component optional', () => {
+        expect(validateDone({ actionOther: ' ติดตั้งพัดลม 2 ตัว ', causeCodeId: 1, actionCodeId: 2, prevention: 'x' }, 'MODIFY')).toEqual({
+            ok: true,
+            value: { actualComponentId: null, causeCodeId: null, causeOther: null, actionCodeId: null, actionOther: 'ติดตั้งพัดลม 2 ตัว', prevention: null },
+        });
+        expect(validateDone({ actionOther: 'ok', actualComponentId: '9' }, 'MODIFY').value.actualComponentId).toBe(9);
+        expect(validateDone({ actionOther: '  ' }, 'MODIFY')).toEqual({ ok: false, message: 'กรุณาระบุสิ่งที่ทำ' });
+        expect(validateDone({ actionOther: 'ก'.repeat(201) }, 'MODIFY').ok).toBe(false);
+    });
+
+    it('done: other impacts still need component + cause + action', () => {
+        expect(validateDone({ actionOther: 'x' }, 'ABNORMAL')).toEqual({ ok: false, message: 'กรุณาเลือกจุดเสียจริง' });
+    });
+});
