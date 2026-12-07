@@ -112,3 +112,41 @@ describe('restoreItems — an old version brought back', () => {
         expect(restoreItems(old, current, ACTIVE)).toEqual([m(1), m(9, 50, 30)]);
     });
 });
+
+// B35 (user 2026-12-04): technicians on a machine box — everyone on the team of its unfinished
+// requests, working (a timer running on that request) vs holding (like the board's B29 dots)
+describe('machineCrew', () => {
+    const { machineCrew } = require('../layout');
+    const a = (userId, name, role = 'PRIMARY') => ({ userId, role, user: { name } });
+    const req = (id, machineId, status, assignments) => ({ id, machineId, status, assignments });
+
+    it('team per machine; working = open log on that request', () => {
+        const crew = machineCrew([req(10, 1, 'IN_PROGRESS', [a(5, 'สมชาย'), a(6, 'สมหญิง', 'HELPER')])], [{ userId: 5, requestId: 10 }]);
+        expect(crew).toEqual({
+            1: [
+                { id: 5, name: 'สมชาย', role: 'PRIMARY', working: true },
+                { id: 6, name: 'สมหญิง', role: 'HELPER', working: false },
+            ],
+        });
+    });
+    it('a timer on ANOTHER request does not count here', () => {
+        expect(machineCrew([req(10, 1, 'ASSIGNED', [a(5, 'ก')])], [{ userId: 5, requestId: 99 }])[1][0].working).toBe(false);
+    });
+    it('DONE (waiting for confirm) and finished requests are left out', () => {
+        expect(machineCrew([req(10, 1, 'DONE', [a(5, 'ก')]), req(11, 2, 'CLOSED', [a(6, 'ข')])], [])).toEqual({});
+    });
+    it('same person on two requests of one machine → once; working / PRIMARY win', () => {
+        const crew = machineCrew(
+            [req(10, 1, 'ON_HOLD', [a(5, 'ก', 'HELPER')]), req(11, 1, 'IN_PROGRESS', [a(5, 'ก', 'PRIMARY')])],
+            [{ userId: 5, requestId: 11 }],
+        );
+        expect(crew[1]).toEqual([{ id: 5, name: 'ก', role: 'PRIMARY', working: true }]);
+    });
+    it('order: working first, then primary, then name', () => {
+        const crew = machineCrew([req(10, 1, 'IN_PROGRESS', [a(1, 'ค', 'HELPER'), a(2, 'ข', 'HELPER'), a(3, 'ก', 'PRIMARY'), a(4, 'ง', 'HELPER')])], [{ userId: 4, requestId: 10 }]);
+        expect(crew[1].map((c) => c.id)).toEqual([4, 3, 2, 1]);
+    });
+    it('no assignments → machine not listed', () => {
+        expect(machineCrew([req(10, 1, 'OPEN', [])], [])).toEqual({});
+    });
+});

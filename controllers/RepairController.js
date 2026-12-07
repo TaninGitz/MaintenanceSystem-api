@@ -1,4 +1,5 @@
 const prisma = require('../utils/prismaClient');
+const { photoIdsOf } = require('../utils/userPhotos');
 const { logAudit } = require('../utils/auditLog');
 const { savePhoto, getFullPath } = require('../utils/storageProvider');
 const P = require('../utils/repairPolicy');
@@ -41,14 +42,8 @@ class HttpError extends Error {
 
 const actorOf = (req) => ({ id: req.user.sub, departmentId: req.user.departmentId ?? null, departmentIds: req.user.departmentIds, permissions: req.user.permissions ?? [] }); // B25 departmentIds
 const NAME = { select: { id: true, name: true, employeeCode: true } };
-// B19 avatars: which of these users have a photo. Never add photoPath to NAME — it would ship the
-// path (served by the unauthenticated /uploads) in every repair response.
-async function photoIdsOf(ids) {
-    const unique = [...new Set(ids.filter(Boolean))];
-    if (!unique.length) return [];
-    const rows = await prisma.user.findMany({ where: { id: { in: unique }, photoPath: { not: null } }, select: { id: true } });
-    return rows.map((u) => u.id);
-}
+// B19 avatars: photoIdsOf (utils/userPhotos). Never add photoPath to NAME — it would ship the path
+// (served by the unauthenticated /uploads) in every repair response.
 const CODE = { select: { id: true, group: true, code: true, name: true, status: true } };
 const COMP = { select: { id: true, name: true, status: true, componentTypeId: true } };
 // B13b parts: one line = master part or "อื่นๆ" (utils/repairParts)

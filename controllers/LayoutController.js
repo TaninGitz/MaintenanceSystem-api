@@ -1,6 +1,7 @@
 const prisma = require('../utils/prismaClient');
 const { logAudit } = require('../utils/auditLog');
-const { validateLayout, parseLayout, visibleItems, keepHidden, machineIdsOf, restoreItems } = require('../utils/layout');
+const { validateLayout, parseLayout, visibleItems, keepHidden, machineIdsOf, restoreItems, machineCrew } = require('../utils/layout');
+const { photoIdsOf } = require('../utils/userPhotos');
 const { machineStatus } = require('../utils/lineBoard');
 const P = require('../utils/repairPolicy');
 
@@ -45,17 +46,24 @@ const activeMachines = () =>
     });
 
 module.exports = {
-    // { version, updatedAt, updatedBy, items (active machines only), machines: [... + machineStatus] }
+    // { version, updatedAt, updatedBy, items (active machines only), machines: [... + machineStatus + crew],
+    //   photoIds } — B35 crew = technicians on the machine's unfinished requests (utils/layout.machineCrew)
     get: async (req, res) => {
         try {
-            const [machines, row, open] = await Promise.all([
+            const [machines, row, open, openLogs] = await Promise.all([
                 activeMachines(),
                 prisma.factoryLayout.findUnique({ where: { id: LAYOUT_ID }, include: { updatedBy: { select: { id: true, name: true } } } }),
                 prisma.repairRequest.findMany({
                     where: { status: { in: P.ACTIVE_STATUSES }, machine: { status: 'use' } },
-                    select: { id: true, machineId: true, impact: true, status: true, stoppedAt: true },
+                    select: {
+                        id: true, machineId: true, impact: true, status: true, stoppedAt: true,
+                        assignments: { where: { leftAt: null }, select: { userId: true, role: true, user: { select: { name: true } } } },
+                    },
                 }),
+                prisma.workLog.findMany({ where: { endedAt: null }, select: { userId: true, requestId: true } }),
             ]);
+            const crew = machineCrew(open, openLogs);
+            const photoIds = await photoIdsOf(Object.values(crew).flat().map((c) => c.id));
             const byMachine = new Map();
             for (const r of open) byMachine.set(r.machineId, [...(byMachine.get(r.machineId) ?? []), r]);
             const activeIds = new Set(machines.map((m) => m.id));
@@ -64,7 +72,8 @@ module.exports = {
                 updatedAt: row?.updatedAt ?? null,
                 updatedBy: row?.updatedBy ?? null,
                 items: visibleItems(parseLayout(row?.data), activeIds),
-                machines: machines.map((m) => ({ ...m, ...machineStatus(byMachine.get(m.id) ?? []) })),
+                machines: machines.map((m) => ({ ...m, ...machineStatus(byMachine.get(m.id) ?? []), crew: crew[m.id] ?? [] })),
+                photoIds,
             });
         } catch (e) {
             return res.status(500).send({ message: e.message });

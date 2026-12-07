@@ -78,4 +78,31 @@ const machineIdsOf = (items) => [...new Set(items.filter((it) => it.type === 'MA
 // the CURRENT layout if it has one, else the old version's — so reactivating brings them back.
 const restoreItems = (oldItems, currentStored, activeIds) => keepHidden(oldItems, keepHidden(currentStored, visibleItems(oldItems, activeIds), activeIds), activeIds);
 
-module.exports = { GRID, MIN, ZONE_COLORS, LABEL_MAX, ITEMS_MAX, validateLayout, parseLayout, visibleItems, keepHidden, machineIdsOf, restoreItems };
+// B35 (user 2026-12-04) รูปช่างบนกล่องเครื่อง: everyone on the team (active assignments) of a
+// machine's unfinished requests — DONE ones are left out like the board's "holding" (B29).
+// working = their timer runs on THAT request. → { [machineId]: [{ id, name, role, working }] }
+const CREW_STATUSES = ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'ON_HOLD', 'REWORK'];
+function machineCrew(requests, openLogs) {
+    const running = new Set(openLogs.map((l) => `${l.userId}:${l.requestId}`));
+    const byMachine = {};
+    for (const r of requests) {
+        if (!CREW_STATUSES.includes(r.status)) continue;
+        for (const a of r.assignments) {
+            const crew = (byMachine[r.machineId] ??= new Map());
+            const prev = crew.get(a.userId);
+            const working = running.has(`${a.userId}:${r.id}`);
+            crew.set(a.userId, {
+                id: a.userId,
+                name: a.user.name,
+                role: prev?.role === 'PRIMARY' || a.role === 'PRIMARY' ? 'PRIMARY' : 'HELPER',
+                working: !!prev?.working || working,
+            });
+        }
+    }
+    const rank = (c) => (c.working ? 0 : 2) + (c.role === 'PRIMARY' ? 0 : 1);
+    return Object.fromEntries(
+        Object.entries(byMachine).map(([id, crew]) => [id, [...crew.values()].sort((x, y) => rank(x) - rank(y) || x.name.localeCompare(y.name, 'th'))]),
+    );
+}
+
+module.exports = { GRID, MIN, ZONE_COLORS, LABEL_MAX, ITEMS_MAX, validateLayout, parseLayout, visibleItems, keepHidden, machineIdsOf, restoreItems, machineCrew };
