@@ -1,4 +1,4 @@
-const { parseRoles, cardFromCell, parseImportRows, importSummary, IMPORT_MAX, TEMPLATE_COLUMNS } = require('../userImport');
+const { parseRoles, cardFromCell, parseImportRows, importSummary, IMPORT_MAX, TEMPLATE_COLUMNS, templateSheets } = require('../userImport');
 
 describe('parseRoles (B12c)', () => {
     it('accepts codes, any case, comma separated (also Thai comma / spaces)', () => {
@@ -151,5 +151,40 @@ describe('importSummary / limits', () => {
     it('limits and template columns', () => {
         expect(IMPORT_MAX).toBe(500);
         expect(TEMPLATE_COLUMNS.map((c) => c.header)).toEqual(['รหัสพนักงาน', 'ชื่อ', 'รหัสแผนก', 'Role', 'เลขบัตร']);
+    });
+});
+
+describe('templateSheets (แม่แบบ + ชีตอ้างอิง)', () => {
+    const depts = [
+        { code: 'PROD2', name: 'ผลิต 2' },
+        { code: 'MT', name: 'ซ่อมบำรุง' },
+        { code: 'OFC', name: 'สำนักงาน' },
+    ];
+
+    it('fill sheet comes first (import reads worksheets[0]) with the import columns', () => {
+        const [fill] = templateSheets(depts);
+        expect(fill.name).toBe('นำเข้าผู้ใช้');
+        expect(fill.columns).toBe(TEMPLATE_COLUMNS);
+        expect(fill.rows).toHaveLength(1); // one example row
+    });
+
+    it('departments sheet lists the given departments sorted by code', () => {
+        const dept = templateSheets(depts).find((s) => s.name === 'รหัสแผนก');
+        expect(dept.rows).toEqual([
+            { code: 'MT', name: 'ซ่อมบำรุง' },
+            { code: 'OFC', name: 'สำนักงาน' },
+            { code: 'PROD2', name: 'ผลิต 2' },
+        ]);
+    });
+
+    it('example row uses a real department code when there is one', () => {
+        expect(templateSheets(depts)[0].rows[0].department).toBe('MT');
+        expect(templateSheets([])[0].rows[0].department).toBe('PROD1');
+    });
+
+    it('roles sheet has every role, and each label it shows imports back to that role', () => {
+        const roles = templateSheets(depts).find((s) => s.name === 'Role');
+        expect(roles.rows.map((r) => r.code)).toEqual(['REQUESTER', 'REQUESTER_LEAD', 'TECHNICIAN', 'LEADER', 'SUPERVISOR', 'ADMIN']);
+        for (const r of roles.rows) expect(parseRoles(r.label)).toEqual({ ok: true, roles: [r.code] });
     });
 });

@@ -114,4 +114,41 @@ function importSummary(rows) {
     return out;
 }
 
-module.exports = { IMPORT_MAX, TEMPLATE_COLUMNS, parseRoles, cardFromCell, parseImportRows, importSummary };
+// Label per role for the template's reference sheet = the UI's label (front shared/roles); each one
+// parses back through ROLE_TH (test keeps them in step).
+const ROLE_LABEL = {
+    REQUESTER: 'ผู้แจ้งซ่อม',
+    REQUESTER_LEAD: 'หัวหน้าไลน์',
+    TECHNICIAN: 'ช่างซ่อมบำรุง',
+    LEADER: 'หัวหน้าช่าง',
+    SUPERVISOR: 'Supervisor',
+    ADMIN: 'Admin',
+};
+
+// Template download: the fill sheet FIRST (the import reads worksheets[0]) + reference sheets of the
+// department codes (active ones, from the caller) and role labels the import accepts.
+function templateSheets(departments) {
+    const depts = departments.map((d) => ({ code: d.code, name: d.name })).sort((a, b) => a.code.localeCompare(b.code));
+    const example = { employeeCode: 'E0001', name: 'ตัวอย่าง ชื่อ-นามสกุล', department: depts[0]?.code ?? 'PROD1', roles: ROLE_LABEL.REQUESTER, cardNo: '0012345678' };
+    return [
+        { name: 'นำเข้าผู้ใช้', columns: TEMPLATE_COLUMNS, rows: [example] },
+        {
+            name: 'รหัสแผนก',
+            columns: [
+                { header: 'รหัสแผนก (กรอกช่อง รหัสแผนก)', key: 'code', width: 30 },
+                { header: 'ชื่อแผนก', key: 'name', width: 30 },
+            ],
+            rows: depts,
+        },
+        {
+            name: 'Role',
+            columns: [
+                { header: 'Role (กรอกช่อง Role — หลาย Role คั่นด้วย , )', key: 'label', width: 44 },
+                { header: 'รหัส Role (กรอกแทนได้)', key: 'code', width: 24 },
+            ],
+            rows: ROLES.map((code) => ({ label: ROLE_LABEL[code], code })),
+        },
+    ];
+}
+
+module.exports = { IMPORT_MAX, TEMPLATE_COLUMNS, parseRoles, cardFromCell, parseImportRows, importSummary, templateSheets };

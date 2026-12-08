@@ -2,8 +2,8 @@ const bcrypt = require('bcryptjs');
 const prisma = require('../utils/prismaClient');
 const { logAudit } = require('../utils/auditLog');
 const { validateUserInput, guardUserChange, tempPassword, sameRoles } = require('../utils/userInput');
-const { IMPORT_MAX, TEMPLATE_COLUMNS, parseImportRows, importSummary } = require('../utils/userImport');
-const { sendExcel, workbookBase64, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
+const { IMPORT_MAX, templateSheets, parseImportRows, importSummary } = require('../utils/userImport');
+const { sendExcelWorkbook, workbookBase64, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
 const { savePhoto, getFullPath, thumbnail } = require('../utils/storageProvider');
 const { pickPhotoFile, thumbSizeOf } = require('../utils/photoFile');
 const { parseExtraDepartmentIds } = require('../utils/userDepartments');
@@ -351,7 +351,8 @@ module.exports = {
     // GET /api/user/import/template — the header row + one example row
     importTemplate: async (req, res) => {
         try {
-            return sendExcel(res, 'นำเข้าผู้ใช้', TEMPLATE_COLUMNS, [{ employeeCode: 'E0001', name: 'ตัวอย่าง ชื่อ-นามสกุล', department: 'PROD1', roles: 'ผู้แจ้งซ่อม', cardNo: '0012345678' }]);
+            const departments = await prisma.department.findMany({ where: { status: 'use' }, select: { code: true, name: true } });
+            return sendExcelWorkbook(res, 'นำเข้าผู้ใช้', templateSheets(departments));
         } catch (e) {
             return fail(res, e);
         }
