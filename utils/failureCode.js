@@ -7,6 +7,7 @@ const { validateCodeName, parseIdList } = require('./masterInput');
 // * Links to a soft-deleted type are kept and still count as "bound" — otherwise deleting
 //   a type would push its specialised codes into every dropdown.
 const GROUPS = ['SYMPTOM', 'CAUSE', 'ACTION'];
+const GROUP_TH = { SYMPTOM: 'อาการ', CAUSE: 'สาเหตุ', ACTION: 'การแก้ไข' }; // as the tabs show them (front shared/failure-code)
 
 function validateFailureCodeInput(body, { create }) {
     const base = validateCodeName(body);
@@ -33,4 +34,4 @@ function pickOptions(codes, { group, componentTypeId = null }) {
         .sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
 }
 
-module.exports = { GROUPS, validateFailureCodeInput, pickOptions };
+module.exports = { GROUPS, GROUP_TH, validateFailureCodeInput, pickOptions };

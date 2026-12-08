@@ -138,6 +138,8 @@ app.get('/api/failure-code/list', authGuard, (req, res) => failureCodeController
 app.post('/api/failure-code/create', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.create(req, res));
 app.put('/api/failure-code/update', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.update(req, res));
 app.put('/api/failure-code/status', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.setStatus(req, res));
+app.get('/api/failure-code/export', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.export(req, res)); // B38
+app.post('/api/failure-code/import', authGuard, requirePermission('master.manage'), (req, res) => failureCodeController.import(req, res)); // B38 ?dryRun=1 = preview
 
 // ---- อะไหล่ (B13a, spec §5.3) — read = signed in (repair forms), write / import / export = master.manage ----
 app.get('/api/spare-part/list', authGuard, (req, res) => sparePartController.list(req, res));
