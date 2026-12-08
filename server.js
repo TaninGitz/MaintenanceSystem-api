@@ -107,6 +107,8 @@ app.post('/api/machine/create', authGuard, requirePermission('master.manage'), (
 app.put('/api/machine/update', authGuard, requirePermission('master.manage'), (req, res) => machineController.update(req, res));
 app.put('/api/machine/status', authGuard, requirePermission('master.manage'), (req, res) => machineController.setStatus(req, res));
 app.put('/api/machine/status-reason', authGuard, requirePermission('master.manage'), (req, res) => machineController.setStatusReason(req, res));
+app.get('/api/machine/export', authGuard, requirePermission('master.manage'), (req, res) => machineController.export(req, res)); // B39
+app.post('/api/machine/import', authGuard, requirePermission('master.manage'), (req, res) => machineController.import(req, res)); // B39 ?dryRun=1 = preview
 app.get('/api/machine/:id/status-logs', authGuard, requirePermission('master.manage'), (req, res) => machineController.statusLogs(req, res));
 app.get('/api/layout', authGuard, (req, res) => layoutController.get(req, res)); // B34 ผังโรงงาน — any signed-in user
 app.put('/api/layout', authGuard, requirePermission('master.manage'), (req, res) => layoutController.save(req, res));

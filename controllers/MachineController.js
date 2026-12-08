@@ -3,6 +3,9 @@ const { logAudit } = require('../utils/auditLog');
 const { validateMachineInput } = require('../utils/masterInput');
 const { TREE_STORES, copyTree } = require('../utils/componentCopy');
 const { validateDeactivateReason, currentDeactivation } = require('../utils/machineStatus');
+const { copyPlan } = require('../utils/componentTree');
+const { MACHINE_IMPORT_MAX, MACHINE_COLUMNS, nameKey, parseMachineRows, machineImportSummary } = require('../utils/machineImport');
+const { sendExcelWorkbook, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
 
 // เครื่องจักร master (B4a, spec §5.1). Write = master.manage (SUP + ADMIN); read = any
 // signed-in user (request form, QR landing, filters). No delete: repair history references
@@ -20,6 +23,38 @@ const LOG_ORDER = [{ createdAt: 'desc' }, { id: 'desc' }];
 const LOG_SELECT = { id: true, action: true, reasonCode: true, reasonText: true, createdAt: true, updatedAt: true, actor: { select: { id: true, name: true } } };
 const NOT_INACTIVE = 'เครื่องนี้ไม่ได้ปิดใช้งานอยู่';
 class Stale extends Error {}
+const STATUS_TH = { use: 'ใช้งาน', inactive: 'ปิดใช้งาน' };
+const cmpText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+// B39 import: every model by nameKey (an active one wins over an inactive one of the same name), with
+// how many nodes a new machine of that model would get (utils/componentTree.copyPlan, as copyTree).
+async function modelMap() {
+    const [models, nodes] = await Promise.all([
+        prisma.machineModel.findMany({ select: { id: true, name: true, status: true } }),
+        prisma.componentTemplate.findMany({ select: { id: true, parentId: true, modelId: true, status: true, name: true, componentTypeId: true } }),
+    ]);
+    const map = new Map();
+    for (const m of [...models.filter((x) => x.status !== 'use'), ...models.filter((x) => x.status === 'use')]) {
+        map.set(nameKey(m.name), { ...m, templateCount: copyPlan(nodes.filter((n) => n.modelId === m.id)).length });
+    }
+    return map;
+}
+
+// B39: a model the file names that isn't there yet — created on its own (audited) before the rows;
+// if someone just created the same name, use theirs. Returns the id, or null.
+async function createModel(name, actorId) {
+    try {
+        return await prisma.$transaction(async (tx) => {
+            const m = await tx.machineModel.create({ data: { name, status: 'use' } });
+            await logAudit(tx, { entityType: 'MachineModel', entityId: m.id, action: 'create', actorId, after: { name: m.name, status: 'use', source: 'import' } });
+            return m.id;
+        });
+    } catch (e) {
+        if (e.code !== 'P2002') throw e;
+        const m = await prisma.machineModel.findFirst({ where: { name, status: 'use' }, select: { id: true } });
+        return m?.id ?? null;
+    }
+}
 
 // B14a: a model must be active — except keeping the one the machine already has.
 async function modelAllowed(modelId, keepId = null) {
@@ -209,6 +244,107 @@ module.exports = {
             if (!id) return res.status(400).send({ message: 'ข้อมูลไม่ครบ' });
             const results = await prisma.machineStatusLog.findMany({ where: { machineId: id }, orderBy: LOG_ORDER, select: LOG_SELECT });
             return res.send({ results });
+        } catch (e) {
+            return res.status(500).send({ message: e.message });
+        }
+    },
+
+    // B39 — every machine (inactive too) by line then code, + a sheet of the lines / models the import takes.
+    export: async (req, res) => {
+        try {
+            const rows = await prisma.machine.findMany({ include: { line: { select: { code: true } }, model: { select: { name: true } } } });
+            rows.sort((a, b) => cmpText(a.line.code, b.line.code) || cmpText(a.code, b.code));
+            const data = rows.map((m) => ({ code: m.code, name: m.name, line: m.line.code, model: m.model?.name ?? '', status: STATUS_TH[m.status] ?? m.status }));
+            const lines = await prisma.line.findMany({ where: { status: 'use' }, orderBy: { code: 'asc' }, select: { code: true, name: true, department: { select: { code: true } } } });
+            const models = (await prisma.machineModel.findMany({ where: { status: 'use' }, select: { name: true } })).map((m) => m.name).sort((a, b) => a.localeCompare(b, 'th'));
+            const ref = Array.from({ length: Math.max(lines.length, models.length) }, (_, i) => ({
+                line: lines[i]?.code ?? '',
+                lineName: lines[i] ? `${lines[i].name} (แผนก ${lines[i].department.code})` : '',
+                model: models[i] ?? '',
+            }));
+            return sendExcelWorkbook(res, 'machines', [
+                { name: 'เครื่องจักร', columns: MACHINE_COLUMNS, rows: data }, // first: the import reads worksheets[0]
+                {
+                    name: 'ค่าที่ใช้ได้',
+                    columns: [
+                        { header: 'รหัสไลน์', key: 'line', width: 12 },
+                        { header: 'ชื่อไลน์', key: 'lineName', width: 32 },
+                        { header: 'รุ่น (ว่าง = ไม่ระบุ · ชื่อใหม่ = สร้างให้)', key: 'model', width: 40 },
+                    ],
+                    rows: ref,
+                },
+            ]);
+        } catch (e) {
+            return res.status(500).send({ message: e.message });
+        }
+    },
+
+    // POST /api/machine/import[?dryRun=1] (multipart "file": รหัสเครื่อง | ชื่อ | รหัสไลน์ | รุ่น).
+    // Rules: utils/machineImport. New models first, then the rows that are right one at a time — a new
+    // machine copies its model's template in the same tx (as create); an update is conditional on the
+    // updatedAt this request read and never touches the component tree.
+    import: async (req, res) => {
+        try {
+            const file = req.files?.file;
+            if (!file) return res.status(400).send({ message: 'กรุณาเลือกไฟล์ Excel' });
+            let raw;
+            try {
+                raw = await readExcelUploadRows(file);
+            } catch {
+                return res.status(400).send({ message: 'อ่านไฟล์ไม่ได้ (รองรับเฉพาะ .xlsx)' });
+            }
+            const input = raw
+                .map((v, i) => ({ row: i + 2, code: cellValue(v[1]), name: cellValue(v[2]), line: cellValue(v[3]), model: cellValue(v[4]) }))
+                .filter((r) => [r.code, r.name, r.line, r.model].some((x) => x != null && String(x).trim() !== ''));
+            if (!input.length) return res.status(400).send({ message: 'ไม่พบข้อมูลในไฟล์' });
+            if (input.length > MACHINE_IMPORT_MAX) return res.status(400).send({ message: `ไฟล์มี ${input.length} แถว เกิน ${MACHINE_IMPORT_MAX} แถว — กรุณาแบ่งไฟล์` });
+
+            const all = await prisma.machine.findMany({ include: { line: { select: { code: true } }, model: { select: { name: true } } } });
+            const existing = new Map(
+                all.map((m) => [m.code.toLowerCase(), { id: m.id, code: m.code, name: m.name, lineCode: m.line.code, modelId: m.modelId, modelName: m.model?.name ?? '', status: m.status, updatedAt: m.updatedAt.toISOString() }]),
+            );
+            const lineRows = await prisma.line.findMany({ select: { id: true, code: true, status: true } });
+            const lines = new Map();
+            for (const l of [...lineRows.filter((x) => x.status !== 'use'), ...lineRows.filter((x) => x.status === 'use')]) lines.set(l.code.toLowerCase(), l);
+            const models = await modelMap();
+            const rows = parseMachineRows(input, { existing, lines, models });
+            if (req.query.dryRun === '1') return res.send({ summary: machineImportSummary(rows), rows });
+
+            const actorId = req.user?.sub;
+            const newModelIds = new Map();
+            for (const name of machineImportSummary(rows).newModels) {
+                const id = await createModel(name, actorId);
+                if (id) newModelIds.set(nameKey(name), id);
+            }
+
+            for (const r of rows) {
+                if (r.status !== 'new' && r.status !== 'update') continue;
+                const modelId = r.newModel ? newModelIds.get(nameKey(r.newModel)) : r.modelId;
+                if (r.newModel && !modelId) {
+                    r.status = 'error';
+                    r.message = 'สร้างรุ่นใหม่ไม่สำเร็จ — ไม่ได้นำเข้า';
+                    continue;
+                }
+                try {
+                    await prisma.$transaction(async (tx) => {
+                        if (r.status === 'new') {
+                            const m = await tx.machine.create({ data: { code: r.code, name: r.name, lineId: r.lineId, modelId: modelId ?? null, status: 'use' } });
+                            const copied = m.modelId ? await copyTree(tx, TREE_STORES.template, m.modelId, TREE_STORES.component, m.id) : 0;
+                            await logAudit(tx, { entityType: 'Machine', entityId: m.id, action: 'create', actorId, after: { ...m, ...(copied ? { componentsFromTemplate: copied } : {}), source: 'import' } });
+                            r.templateCount = copied;
+                            return;
+                        }
+                        const u = await tx.machine.updateMany({ where: { id: r.id, updatedAt: new Date(r.updatedAt) }, data: { name: r.name, lineId: r.lineId, modelId: modelId ?? null } });
+                        if (u.count === 0) throw new Stale();
+                        await logAudit(tx, { entityType: 'Machine', entityId: r.id, action: 'update', actorId, changes: { ...r.changes, source: { from: null, to: 'import' } } });
+                    });
+                } catch (e) {
+                    if (e.code !== 'P2002' && !(e instanceof Stale)) throw e;
+                    r.status = 'error';
+                    r.message = e instanceof Stale ? 'ถูกแก้ไขระหว่างนำเข้า — ไม่ได้อัปเดต' : 'รหัสนี้เพิ่งถูกเพิ่ม — ไม่ได้นำเข้า';
+                }
+            }
+            return res.send({ summary: machineImportSummary(rows), rows });
         } catch (e) {
             return res.status(500).send({ message: e.message });
         }
