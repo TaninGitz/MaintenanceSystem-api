@@ -3,6 +3,11 @@ const { logAudit } = require('../utils/auditLog');
 const { validateName } = require('../utils/masterInput');
 const { checkPlacement, descendantIds } = require('../utils/componentTree');
 const { TREE_STORES, treeNodes, copyTree } = require('../utils/componentCopy');
+const { TEMPLATE_IMPORT_MAX, TEMPLATE_COLUMNS, pathKey, templateIndex, parseTemplateRows, templateImportSummary, templateExportRows, templateStamp } = require('../utils/templateImport');
+const { nameKey } = require('../utils/machineImport');
+const { typeKey } = require('../utils/failureCodeImport');
+const { typesByName, modelsByName, createType, createModel } = require('../utils/importMasters');
+const { sendExcelWorkbook, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
 
 // Component trees (B4b, spec §5.1) — per machine, and since B14b per machine model (the template a
 // new machine starts from). One set of handlers for both (makeTreeHandlers): write = master.manage;
@@ -137,6 +142,43 @@ function makeTreeHandlers(store, owner) {
     };
 }
 
+// B40: template nodes shaped for utils/templateImport (type name + status, updatedAt as ISO).
+async function templateNodes(client, where = {}) {
+    const rows = await client.componentTemplate.findMany({
+        where,
+        select: { id: true, modelId: true, parentId: true, name: true, status: true, componentTypeId: true, updatedAt: true, componentType: { select: { name: true, status: true } } },
+    });
+    return rows.map(({ componentType, ...r }) => ({ ...r, typeName: componentType?.name ?? null, typeStatus: componentType?.status ?? null, updatedAt: r.updatedAt.toISOString() }));
+}
+class Stale extends Error {}
+const IMPORT_TX = { timeout: 60000 }; // a model of up to 2000 nodes, one statement each
+
+// B40: write one model's rows (new / update, parents first) — inside a transaction that first locks
+// the model row and checks its template is still the one the rows were compared against.
+async function writeTemplateModel(tx, { modelId, stamp, rows, typeIds, actorId }) {
+    await tx.$executeRaw`UPDATE machine_models SET status = status WHERE id = ${modelId}`;
+    const fresh = await templateNodes(tx, { modelId });
+    if (templateStamp(fresh) !== stamp) throw new Stale();
+    const idByPath = new Map([...templateIndex(fresh).map].map(([k, e]) => [k, e.node.id]));
+    const typeOf = (r) => (r.newType ? typeIds.get(typeKey(r.newType)) : r.typeId);
+    for (const r of [...rows].sort((a, b) => a.path.length - b.path.length)) {
+        const source = { source: { from: null, to: 'import' } };
+        if (r.status === 'new') {
+            const parentId = r.path.length > 1 ? idByPath.get(pathKey(r.path.slice(0, -1))) : null;
+            const row = await tx.componentTemplate.create({ data: { modelId, parentId, name: r.path[r.path.length - 1], componentTypeId: typeOf(r) ?? null, status: 'use' } });
+            idByPath.set(pathKey(r.path), row.id);
+            await logAudit(tx, { entityType: TREE_STORES.template.entityType, entityId: row.id, action: 'create', actorId, after: { ...row, source: 'import' } });
+            continue;
+        }
+        const data = {};
+        if (r.changes.name) data.name = r.changes.name.to;
+        if (r.changes.type) data.componentTypeId = typeOf(r) ?? null;
+        if (r.changes.status) data.status = r.changes.status.to;
+        await tx.componentTemplate.update({ where: { id: r.id }, data });
+        await logAudit(tx, { entityType: TREE_STORES.template.entityType, entityId: r.id, action: 'update', actorId, changes: { ...r.changes, ...source } });
+    }
+}
+
 const machineExists = async (id) => !!(await prisma.machine.findUnique({ where: { id }, select: { id: true } }));
 const modelExists = async (id) => !!(await prisma.machineModel.findUnique({ where: { id }, select: { id: true } }));
 
@@ -200,6 +242,98 @@ module.exports = {
                 if (copied === 'not-empty') return res.status(400).send({ message: 'สร้างจากเครื่องได้เฉพาะแม่แบบที่ยังว่าง' });
                 if (copied === 'empty-source') return res.status(400).send({ message: 'เครื่องต้นทางยังไม่มี Component ที่ใช้งานอยู่' });
                 return res.send({ message: 'success', result: { copied } });
+            } catch (e) {
+                return res.status(500).send({ message: e.message });
+            }
+        },
+
+        // GET /api/model-template/export (B40) — active models' templates, one row per active node.
+        export: async (req, res) => {
+            try {
+                const models = await prisma.machineModel.findMany({ where: { status: 'use' }, select: { id: true, name: true } });
+                const rows = templateExportRows(models, await templateNodes(prisma));
+                const types = (await prisma.componentType.findMany({ where: { status: 'use' }, select: { name: true } })).map((t) => t.name).sort((a, b) => a.localeCompare(b, 'th'));
+                const modelNames = models.map((m) => m.name).sort((a, b) => a.localeCompare(b, 'th'));
+                const ref = Array.from({ length: Math.max(types.length, modelNames.length) }, (_, i) => ({ model: modelNames[i] ?? '', type: types[i] ?? '' }));
+                return sendExcelWorkbook(res, 'model-templates', [
+                    { name: 'แม่แบบ Component', columns: TEMPLATE_COLUMNS, rows }, // first: the import reads worksheets[0]
+                    {
+                        name: 'ค่าที่ใช้ได้',
+                        columns: [
+                            { header: 'รุ่น (ชื่อใหม่ = สร้างให้)', key: 'model', width: 32 },
+                            { header: 'ประเภท Component (ว่าง = ไม่ระบุ · ชื่อใหม่ = สร้างให้)', key: 'type', width: 48 },
+                        ],
+                        rows: ref,
+                    },
+                ]);
+            } catch (e) {
+                return res.status(500).send({ message: e.message });
+            }
+        },
+
+        // POST /api/model-template/import[?dryRun=1] (B40, multipart "file": รุ่น | ชั้น 1 | ชั้น 2 | ชั้น 3 | ประเภท).
+        // Rules: utils/templateImport — the file is the truth per model. New models and types first,
+        // then one transaction per model (all of its rows, or none of them).
+        import: async (req, res) => {
+            try {
+                const file = req.files?.file;
+                if (!file) return res.status(400).send({ message: 'กรุณาเลือกไฟล์ Excel' });
+                let raw;
+                try {
+                    raw = await readExcelUploadRows(file);
+                } catch {
+                    return res.status(400).send({ message: 'อ่านไฟล์ไม่ได้ (รองรับเฉพาะ .xlsx)' });
+                }
+                const input = raw
+                    .map((v, i) => ({ row: i + 2, model: cellValue(v[1]), l1: cellValue(v[2]), l2: cellValue(v[3]), l3: cellValue(v[4]), type: cellValue(v[5]) }))
+                    .filter((r) => [r.model, r.l1, r.l2, r.l3, r.type].some((x) => x != null && String(x).trim() !== ''));
+                if (!input.length) return res.status(400).send({ message: 'ไม่พบข้อมูลในไฟล์' });
+                if (input.length > TEMPLATE_IMPORT_MAX) return res.status(400).send({ message: `ไฟล์มี ${input.length} แถว เกิน ${TEMPLATE_IMPORT_MAX} แถว — กรุณาแบ่งไฟล์` });
+
+                const [models, types, nodes] = await Promise.all([modelsByName(), typesByName(), templateNodes(prisma)]);
+                const rows = parseTemplateRows(input, { models, nodes, types });
+                const summary = templateImportSummary(rows);
+                if (req.query.dryRun === '1') return res.send({ summary, rows });
+
+                const actorId = req.user?.sub;
+                const modelIds = new Map();
+                for (const name of summary.newModels) {
+                    const id = await createModel(name, actorId);
+                    if (id) modelIds.set(nameKey(name), id);
+                }
+                const typeIds = new Map();
+                for (const name of summary.newTypes) {
+                    const id = await createType(name, actorId);
+                    if (id) typeIds.set(typeKey(name), id);
+                }
+
+                const groups = new Map();
+                for (const r of rows) {
+                    if (r.status !== 'new' && r.status !== 'update') continue;
+                    const k = nameKey(r.modelName);
+                    if (!groups.has(k)) groups.set(k, []);
+                    groups.get(k).push(r);
+                }
+                for (const [k, group] of groups) {
+                    const fail = (message) => group.forEach((r) => Object.assign(r, { status: 'error', message }));
+                    const modelId = group[0].modelId ?? modelIds.get(k);
+                    if (!modelId) {
+                        fail('สร้างรุ่นใหม่ไม่สำเร็จ — ไม่ได้นำเข้ารุ่นนี้');
+                        continue;
+                    }
+                    if (group.some((r) => r.newType && !typeIds.has(typeKey(r.newType)))) {
+                        fail('สร้างประเภทใหม่ไม่สำเร็จ — ไม่ได้นำเข้ารุ่นนี้');
+                        continue;
+                    }
+                    const stamp = templateStamp(nodes.filter((n) => n.modelId === modelId));
+                    try {
+                        await prisma.$transaction((tx) => writeTemplateModel(tx, { modelId, stamp, rows: group, typeIds, actorId }), IMPORT_TX);
+                    } catch (e) {
+                        if (!(e instanceof Stale)) throw e;
+                        fail('แม่แบบของรุ่นนี้ถูกแก้ไขระหว่างนำเข้า — ไม่ได้นำเข้ารุ่นนี้ กรุณาลองใหม่');
+                    }
+                }
+                return res.send({ summary: templateImportSummary(rows), rows });
             } catch (e) {
                 return res.status(500).send({ message: e.message });
             }

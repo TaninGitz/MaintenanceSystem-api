@@ -6,6 +6,7 @@ const { validateDeactivateReason, currentDeactivation } = require('../utils/mach
 const { copyPlan } = require('../utils/componentTree');
 const { MACHINE_IMPORT_MAX, MACHINE_COLUMNS, nameKey, parseMachineRows, machineImportSummary } = require('../utils/machineImport');
 const { sendExcelWorkbook, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
+const { modelsByName, createModel } = require('../utils/importMasters');
 
 // เครื่องจักร master (B4a, spec §5.1). Write = master.manage (SUP + ADMIN); read = any
 // signed-in user (request form, QR landing, filters). No delete: repair history references
@@ -30,30 +31,11 @@ const cmpText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 // how many nodes a new machine of that model would get (utils/componentTree.copyPlan, as copyTree).
 async function modelMap() {
     const [models, nodes] = await Promise.all([
-        prisma.machineModel.findMany({ select: { id: true, name: true, status: true } }),
+        modelsByName(),
         prisma.componentTemplate.findMany({ select: { id: true, parentId: true, modelId: true, status: true, name: true, componentTypeId: true } }),
     ]);
-    const map = new Map();
-    for (const m of [...models.filter((x) => x.status !== 'use'), ...models.filter((x) => x.status === 'use')]) {
-        map.set(nameKey(m.name), { ...m, templateCount: copyPlan(nodes.filter((n) => n.modelId === m.id)).length });
-    }
-    return map;
-}
-
-// B39: a model the file names that isn't there yet — created on its own (audited) before the rows;
-// if someone just created the same name, use theirs. Returns the id, or null.
-async function createModel(name, actorId) {
-    try {
-        return await prisma.$transaction(async (tx) => {
-            const m = await tx.machineModel.create({ data: { name, status: 'use' } });
-            await logAudit(tx, { entityType: 'MachineModel', entityId: m.id, action: 'create', actorId, after: { name: m.name, status: 'use', source: 'import' } });
-            return m.id;
-        });
-    } catch (e) {
-        if (e.code !== 'P2002') throw e;
-        const m = await prisma.machineModel.findFirst({ where: { name, status: 'use' }, select: { id: true } });
-        return m?.id ?? null;
-    }
+    for (const m of models.values()) m.templateCount = copyPlan(nodes.filter((n) => n.modelId === m.id)).length;
+    return models;
 }
 
 // B14a: a model must be active — except keeping the one the machine already has.

@@ -134,6 +134,8 @@ app.post('/api/model-template/create', authGuard, requirePermission('master.mana
 app.put('/api/model-template/update', authGuard, requirePermission('master.manage'), (req, res) => componentController.template.update(req, res));
 app.put('/api/model-template/status', authGuard, requirePermission('master.manage'), (req, res) => componentController.template.setStatus(req, res));
 app.post('/api/model-template/from-machine', authGuard, requirePermission('master.manage'), (req, res) => componentController.template.fromMachine(req, res));
+app.get('/api/model-template/export', authGuard, requirePermission('master.manage'), (req, res) => componentController.template.export(req, res)); // B40
+app.post('/api/model-template/import', authGuard, requirePermission('master.manage'), (req, res) => componentController.template.import(req, res)); // B40 ?dryRun=1 = preview
 
 // ---- Master: Failure code (B4c) — no delete, only deactivate ----------------------
 app.get('/api/failure-code/list', authGuard, (req, res) => failureCodeController.list(req, res));

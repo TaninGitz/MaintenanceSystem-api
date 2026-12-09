@@ -4,6 +4,7 @@ const { GROUPS, GROUP_TH, validateFailureCodeInput, pickOptions } = require('../
 const { resolveTypeLinks, withTypes, TYPES_INCLUDE } = require('../utils/componentTypeLinks');
 const { FC_IMPORT_MAX, FC_COLUMNS, GENERAL, typeKey, parseFailureCodeRows, failureCodeImportSummary } = require('../utils/failureCodeImport');
 const { sendExcelWorkbook, readExcelUploadRows, cellValue } = require('../utils/excelHelper');
+const { typesByName, createType } = require('../utils/importMasters');
 
 // Failure code master (B4c, spec §5.2). Write = master.manage; read = any signed-in user
 // (repair form dropdowns in B6). No delete — deactivate. Rules: utils/failureCode.js.
@@ -21,31 +22,6 @@ function auditRow(fc) {
 const resolveLinks = (requested, existingTypes) => resolveTypeLinks(prisma, requested, existingTypes);
 const STATUS_TH = { use: 'ใช้งาน', inactive: 'ปิดใช้งาน' };
 const typeLabel = (t) => t.name + (t.status === 'use' ? '' : ' (ลบแล้ว)');
-
-// B38 import: every type by typeKey — an active type wins over a deleted one of the same name.
-async function typeMap() {
-    const all = await prisma.componentType.findMany({ select: { id: true, name: true, status: true } });
-    const map = new Map();
-    for (const t of all) if (t.status !== 'use') map.set(typeKey(t.name), t);
-    for (const t of all) if (t.status === 'use') map.set(typeKey(t.name), t);
-    return map;
-}
-
-// B38: a type the file names that isn't there yet. Created on its own (audited) before the rows; if
-// someone just created the same name, use theirs. Returns the id, or null.
-async function createType(name, actorId) {
-    try {
-        return await prisma.$transaction(async (tx) => {
-            const t = await tx.componentType.create({ data: { name, status: 'use' } });
-            await logAudit(tx, { entityType: 'ComponentType', entityId: t.id, action: 'create', actorId, after: { name: t.name, status: 'use', source: 'import' } });
-            return t.id;
-        });
-    } catch (e) {
-        if (e.code !== 'P2002') throw e;
-        const t = await prisma.componentType.findFirst({ where: { name, status: 'use' }, select: { id: true } });
-        return t?.id ?? null;
-    }
-}
 
 module.exports = {
     // Master list: ?group= ?q= code/name contains ?includeInactive=1
@@ -191,7 +167,7 @@ module.exports = {
                     { id: f.id, group: f.group, code: f.code, name: f.name, status: f.status, updatedAt: f.updatedAt.toISOString(), typeNames: f.componentTypes.filter((t) => t.status === 'use').map((t) => t.name) },
                 ]),
             );
-            const types = await typeMap();
+            const types = await typesByName();
             const rows = parseFailureCodeRows(input, { existing, types });
             if (req.query.dryRun === '1') return res.send({ summary: failureCodeImportSummary(rows), rows });
 
