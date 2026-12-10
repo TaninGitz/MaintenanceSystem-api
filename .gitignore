@@ -2,6 +2,7 @@ node_modules/
 generated/
 .env
 .env.*
+!.env.example
 *.log
 
 # Prisma local dev DB (if you pick sqlite for the datasource)
